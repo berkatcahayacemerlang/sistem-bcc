@@ -2130,7 +2130,7 @@ function viewSettings(app){
           for (const g of ['A','B','C']){ const a=P.groups[g]; if (a.some(x=>!(x>0&&x<0.9))){ toast('Margin harus antara 0 dan 90%.'); return; } for (let i=1;i<a.length;i++) if (a[i]>a[i-1]){ toast(`Kelompok ${g}: margin tier tidak boleh lebih tinggi dari tier sebelumnya.`); return; } }
           try{ await S.db.doc('settings/pricing').set(P); S.pricing=P; prog.textContent='Menghitung ulang harga…'; await recomputeAll(prog); }catch(e){ console.error(e); toast('Gagal menyimpan margin.'); } }},'Simpan margin & hitung ulang semua harga'), prog)));
   }
-  if (S.owner) wrap.append(waPanel(), staffPanel(), backupPanel());
+  if (S.owner) wrap.append(updatePanel(), waPanel(), staffPanel(), backupPanel());
   app.replaceChildren(wrap);
 }
 // ---------- WA price for marketplace leads (owner)
@@ -2172,6 +2172,117 @@ function staffPanel(){
   return el('div',{class:'panel stack'}, el('h3',{},'Staf / admin toko (khusus pemilik)'),
     el('div',{class:'small muted'},'Email di daftar ini bisa masuk untuk membuat penawaran, invoice, dan mencatat stok. Staf tidak bisa melihat modal dan margin. Minta admin daftar dulu di halaman masuk (lalu verifikasi email), kemudian tambahkan emailnya di sini.'),
     list, el('div',{class:'row',style:'flex-wrap:wrap'}, em, nm, add));
+}
+// ---------- data updates sent by Claude as a file (owner): look first, apply, undo any time
+const UPD_FIELD = {n:'Nama', k:'Kategori', g:'Kelompok', q:'Satuan', h:'Harga tier', tp:'Min Tokopedia', sp:'Min Shopee', mp:'Harga MP', wf:'Batas WA', ws:'Saran WA', img:'Foto', imgs:'Foto'};
+function updVal(x){
+  if (x === undefined) return '(kosong)';
+  if (typeof x === 'number') return (!Number.isInteger(x) && Math.abs(x) < 1) ? +(x*100).toFixed(2) + '%' : fmt(x);
+  if (Array.isArray(x)) return x.map(updVal).join(' / ');
+  if (x && typeof x === 'object') return x.n ? x.n : Object.keys(x).length + ' isian';
+  return String(x);
+}
+function updLine(doc, key, e){
+  const p = key.split('›');
+  if (p[0] === 'items'){
+    const sku = p[1], name = S.cat[sku]?.n || e.b?.n || e.a?.n || sku;
+    if (doc === 'costs/all') return `${name}: modal ${updVal(e.b)} → ${updVal(e.a)}`;
+    if (p.length === 2) return !('a' in e) ? `${name}: dihapus` : !('b' in e) ? `${name}: produk baru` : `${name}: diganti`;
+    return `${name}: ${UPD_FIELD[p[2]] || p[2]} ${updVal(e.b)} → ${updVal(e.a)}`;
+  }
+  const where = doc === 'settings/pricing' ? 'Pengaturan margin' : doc === 'settings/public' ? 'Pengaturan toko' : doc;
+  return `${where} › ${p.join(' › ')}: ${updVal(e.b)} → ${updVal(e.a)}`;
+}
+function updSummary(docs){
+  const prod = new Set(); let add = 0, del = 0, cost = 0, set = 0, skip = [];
+  for (const [doc, d] of Object.entries(docs)){
+    skip = skip.concat(d.skip);
+    for (const [k, e] of Object.entries(d.ch)){
+      const p = k.split('›');
+      if (doc.startsWith('catalog/b') && p[0] === 'items'){ if (p.length === 2 && !('a' in e)) del++; else if (p.length === 2 && !('b' in e)) add++; else prod.add(p[1]); }
+      else if (doc === 'costs/all') cost++; else set++;
+    }
+  }
+  return {prod: prod.size, add, del, cost, set, skip};
+}
+// the panel is rebuilt whenever data changes in the background, so what it shows lives here
+const UPD = {u:null, pv:null, lines:null, msg:'', busy:false, prog:'', bk:true, all:false};
+function updatePanel(){
+  const box = el('div',{class:'stack'});
+  const hist = el('div',{class:'stack',style:'gap:6px'}, el('div',{class:'small muted'},'Memuat…'));
+  const file = el('input',{type:'file',accept:'.json,application/json',id:'upd-file'});
+  const setProg = t => { UPD.prog = t; const e = document.getElementById('upd-prog'); if (e) e.textContent = t; };
+  const loadHist = async () => {
+    try{
+      const rows = Object.entries(await BCC.updates.list()).sort((a,b) => String(b[1].at).localeCompare(String(a[1].at)));
+      hist.replaceChildren(...(rows.length ? rows.map(([id, r]) => el('div',{class:'spread',style:'gap:8px;flex-wrap:wrap'},
+          el('span',{}, el('b',{}, r.judul || id), el('span',{class:'small muted'}, ` · ${fmtDate(r.at)} · ${fmt(r.n)} perubahan `),
+            r.status === 'aktif' ? el('span',{class:'pill p-ok'},'aktif') : el('span',{class:'pill p-draft'},'dibatalkan ' + fmtDate(r.batalAt))),
+          r.status === 'aktif' ? el('button',{class:'b',type:'button',onclick:()=>undo(id, r)},'Batalkan update ini') : null))
+        : [el('div',{class:'small muted'},'Belum ada update yang diterapkan.')]));
+    }catch(e){ console.warn(e); hist.replaceChildren(el('div',{class:'small muted'},'Riwayat update gagal dimuat.')); }
+  };
+  const undo = async (id, r) => {
+    let info; try{ info = await BCC.updates.undo(id, true); }catch(e){ console.warn(e); toast(e?.message || 'Gagal memeriksa update.'); return; }
+    const extra = info.conflicts ? ` ${fmt(info.conflicts)} nilai sudah diubah lagi setelah update ini; nilai itu juga ikut kembali ke sebelum update.` : '';
+    confirmBox(`Batalkan "${r.judul || id}"?`, `${fmt(info.n)} nilai dikembalikan persis seperti sebelum update diterapkan.` + extra, 'Batalkan update', async () => {
+      try{ const res = await BCC.updates.undo(id); Object.assign(UPD, {u:null, pv:null, lines:null, msg:`"${r.judul || id}" dibatalkan: ${fmt(res.n)} nilai dikembalikan ke kondisi sebelum update.`}); toast('Update dibatalkan.'); UPD.draw(); UPD.loadHist(); }
+      catch(e){ console.warn(e); toast(e?.message || 'Gagal membatalkan update.'); }
+    });
+  };
+  const draw = () => {
+    if (!UPD.u){ box.replaceChildren(...(UPD.msg ? [el('div',{class:'small'}, UPD.msg)] : [])); return; }
+    const u = UPD.u, pv = UPD.pv, lines = UPD.lines, sm = updSummary(pv.docs);
+    const head = el('div',{}, el('b',{}, u.judul || u.id), u.catatan ? el('div',{class:'small muted'}, u.catatan) : null);
+    if (pv.status === 'aktif'){ box.replaceChildren(head, el('div',{class:'small'},'Update ini sudah diterapkan. Lihat Riwayat update di bawah kalau mau membatalkannya.')); return; }
+    if (!lines.length){ box.replaceChildren(head, el('div',{class:'small'},'Tidak ada yang berubah: data sudah sama dengan isi update ini.')); return; }
+    const parts = [sm.prod && `${fmt(sm.prod)} produk diubah`, sm.add && `${fmt(sm.add)} produk baru`, sm.del && `${fmt(sm.del)} produk dihapus`,
+      sm.cost && `${fmt(sm.cost)} modal diubah`, sm.set && `${fmt(sm.set)} pengaturan diubah`].filter(Boolean);
+    const all = el('div',{class:'small',style:`max-height:320px;overflow:auto;display:${UPD.all?'block':'none'};white-space:pre-line;border:1px solid var(--line);border-radius:8px;padding:8px`}, UPD.all ? lines.join('\n') : '');
+    const showAll = el('button',{class:'b',type:'button',onclick:()=>{ UPD.all = !UPD.all; if (!all.textContent) all.textContent = lines.join('\n'); all.style.display = UPD.all ? 'block' : 'none'; }},'Lihat semua perubahan');
+    const bk = el('input',{type:'checkbox',id:'upd-bk',checked:UPD.bk,onchange:e=>{ UPD.bk = e.target.checked; }});
+    const go = el('button',{class:'b primary',type:'button',disabled:UPD.busy},'Terapkan update');
+    go.onclick = async () => {
+      if (UPD.busy) return; UPD.busy = true; go.disabled = true;
+      try{
+        if (UPD.bk){
+          const out = await BCC.exportAll(t => setProg('Cadangan: ' + t));
+          const dl = await claude.use('downloads');
+          await dl.save({filename:`sistem-bcc-cadangan-sebelum-${u.id}.json`, data:new Blob([JSON.stringify(out)], {type:'application/json'})});
+        }
+        setProg('Menerapkan update…');
+        const res = await BCC.updates.apply(u);
+        Object.assign(UPD, {u:null, pv:null, lines:null, all:false, msg:`"${u.judul || u.id}" diterapkan: ${fmt(res.n)} perubahan.` + (res.skip ? ` ${fmt(res.skip)} produk dilewati karena tidak ada di data.` : '') + ' Kalau tidak cocok, klik "Batalkan update ini" di Riwayat update.'});
+        toast('Update diterapkan.'); UPD.loadHist();
+      }catch(e){ console.warn(e); toast(e?.message || 'Gagal menerapkan update.'); }
+      finally{ UPD.busy = false; UPD.prog = ''; UPD.draw(); }
+    };
+    const pick = (re, n) => lines.filter(l => re.test(l)).slice(0, n);
+    let sample = [...pick(/: Min Tokopedia /, 2), ...pick(/: Saran WA /, 2), ...pick(/: modal /, 2), ...pick(/: (dihapus|produk baru)$/, 2), ...pick(/^Pengaturan /, 2)];
+    if (!sample.length) sample = lines.slice(0, 6);
+    box.replaceChildren(...[head,
+      el('div',{class:'small'}, 'Yang akan berubah: ' + parts.join(', ') + '.'),
+      sm.skip.length ? el('div',{class:'small muted'}, `${fmt(sm.skip.length)} produk dilewati karena tidak ada di data: ${sm.skip.slice(0,8).join(', ')}${sm.skip.length > 8 ? ', …' : ''}`) : null,
+      el('div',{class:'small muted', style:'white-space:pre-line'}, 'Contoh:\n' + sample.join('\n')),
+      el('div',{class:'row',style:'flex-wrap:wrap'}, showAll), all,
+      el('label',{class:'small',style:'display:flex;gap:6px;align-items:center'}, bk, 'Unduh cadangan semua data dulu sebelum menerapkan (disarankan)'),
+      el('div',{class:'row'}, go), el('div',{class:'small muted',id:'upd-prog'}, UPD.prog)].filter(Boolean));
+  };
+  file.onchange = async () => {
+    const f = file.files[0]; if (!f || UPD.busy) return;
+    Object.assign(UPD, {u:null, pv:null, lines:null, all:false, msg:'Memeriksa file…'}); UPD.draw();
+    try{
+      const u = JSON.parse(await f.text()), pv = await BCC.updates.preview(u);
+      const lines = Object.entries(pv.docs).flatMap(([doc, d]) => Object.entries(d.ch).map(([k, e]) => updLine(doc, k, e)));
+      Object.assign(UPD, {u, pv, lines, msg:''});
+    }catch(e){ console.warn(e); UPD.msg = e instanceof SyntaxError ? 'File ini bukan file JSON yang valid.' : (e?.message || 'File tidak bisa dibaca.'); }
+    file.value = ''; UPD.draw();
+  };
+  UPD.draw = draw; UPD.loadHist = loadHist;
+  draw(); loadHist();
+  return el('div',{class:'panel stack'}, el('h3',{},'Update data dari Claude (khusus pemilik)'),
+    el('div',{class:'small muted'},'Kalau Claude mengirim file update (.json), pilih filenya di sini. Kamu bisa lihat dulu apa saja yang berubah sebelum menerapkannya. Setiap update tercatat dan bisa dibatalkan kapan saja: nilai lama dikembalikan persis seperti sebelumnya.'),
+    file, box, el('div',{class:'small',style:'font-weight:600;margin-top:6px'},'Riwayat update'), hist);
 }
 // ---------- full backup (owner); the file can be imported again
 function backupPanel(){

@@ -145,12 +145,12 @@ const db = { doc: p => docRef(String(p).replace(/^\/+|\/+$/g, '')), collection: 
 // ---------- export / import (same file format as the old system's export button)
 async function exportAll(prog = () => {}) {
   const out = { format: 'sistem-bcc-export', version: 1, exportedAt: new Date().toISOString(), docs: {}, imgs: {}, warn: [] };
-  const fixed = ['settings/public', 'settings/pricing', 'catalog/alias', 'costs/all', 'stok/saldo', 'stok/pengaturan', 'meta/sphCounter', 'meta/invoiceCounter'];
+  const fixed = ['settings/public', 'settings/pricing', 'catalog/alias', 'stok/saldo', 'stok/pengaturan', 'meta/sphCounter', 'meta/invoiceCounter'];
   for (let i = 0; i < 4; i++) fixed.push('catalog/b' + i);
   for (let i = 0; i < 16; i++) fixed.push('customers/b' + i);
   let k = 0;
   for (const p of fixed) { prog(`Membaca data… ${++k}/${fixed.length}`); try { const s = await F.getDoc(F.doc(fs, p)); if (s.exists()) out.docs[p] = s.data(); } catch (e) { out.warn.push(p); } }
-  const cols = ['invoices', 'approvals', 'staff'];
+  const cols = ['costs', 'invoices', 'approvals', 'staff'];
   const d0 = new Date(); for (let y = 2026, m = 1; y < d0.getFullYear() || (y === d0.getFullYear() && m <= d0.getMonth() + 1); m = m === 12 ? 1 : m + 1, y = m === 1 ? y + 1 : y) cols.push('stokmut/' + String(y).slice(2) + String(m).padStart(2, '0') + '/mut');
   for (const c of cols) { prog(`Membaca ${c}…`); try { const q = await F.getDocs(F.collection(fs, c)); for (const d of q.docs) out.docs[c + '/' + d.id] = d.data(); } catch (e) { out.warn.push(c); } }
   const q = await F.getDocs(F.collection(fs, 'imgs')); let n = 0;
@@ -184,6 +184,143 @@ async function importAll(data, prog = () => {}) {
   prog(`Selesai: ${ops.length} data tersimpan.`);
   return ops.length;
 }
+
+// ---------- data updates from a file (owner). Every update keeps what it replaced, so it can be undone.
+// File: {format:'sistem-bcc-update', id, judul, ops:[{doc:'catalog/b0', items:{SKU:{field:value|null}|null}}, {doc:'settings/pricing', merge:{...}}]}
+// items: change fields of products that exist (null field = remove it), null product = remove it, a product with a name (n) = add it.
+// merge: deep merge into the document (null = remove). Records live in costs/updates (list) and costs/upd_<id> (what changed).
+const SEP = '›', NONE = Symbol('none');
+const cloneV = v => Array.isArray(v) ? v.map(cloneV) : isPlain(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cloneV(x)])) : v;
+function same(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (isPlain(a) && isPlain(b)) { const ka = Object.keys(a); return ka.length === Object.keys(b).length && ka.every(k => k in b && same(a[k], b[k])); }
+  return false;
+}
+function getP(o, p) { let x = o; for (const k of p) { if (!isPlain(x) || !(k in x)) return NONE; x = x[k]; } return x; }
+function putP(o, p, v) {
+  let x = o; for (const k of p.slice(0, -1)) { if (!isPlain(x[k])) x[k] = {}; x = x[k]; }
+  if (v === NONE) delete x[p[p.length - 1]]; else x[p[p.length - 1]] = cloneV(v);
+}
+function checkUpdate(u) {
+  if (!u || u.format !== 'sistem-bcc-update' || !Array.isArray(u.ops)) throw new Error('File ini bukan file update Sistem BCC.');
+  if (!/^[A-Za-z0-9_-]{3,80}$/.test(String(u.id || ''))) throw new Error('Kode update di file tidak valid.');
+  const seen = new Set();
+  for (const op of u.ops) {
+    if (!/^(catalog\/b\d+|catalog\/alias|costs\/all|settings\/(public|pricing)|stok\/(saldo|pengaturan))$/.test(String(op?.doc))) throw new Error('Update ini menyentuh data yang tidak dikenal: ' + op?.doc);
+    if (seen.has(op.doc)) throw new Error('Data ' + op.doc + ' muncul dua kali di file update.'); seen.add(op.doc);
+    if (op.items != null && !isPlain(op.items)) throw new Error('Format items salah di ' + op.doc);
+    if (op.merge != null && !isPlain(op.merge)) throw new Error('Format merge salah di ' + op.doc);
+    const keys = v => isPlain(v) ? Object.entries(v).flatMap(([k, x]) => [k, ...keys(x)]) : [];
+    if (keys(op.items).concat(keys(op.merge)).some(k => k.includes(SEP) || /^__.*__$/.test(k))) throw new Error('Ada nama data yang tidak boleh dipakai di ' + op.doc);
+    const bad = nestedArrayPaths(op.items || {}).concat(nestedArrayPaths(op.merge || {}));
+    if (bad.length) throw new Error('Ada data yang tidak bisa disimpan di Firebase: ' + bad[0]);
+  }
+}
+// what one op would change in a document: {ch: {'items›SKU›tp': {b: old, a: new}}, skip: [SKU...]}  (no b = did not exist, no a = removed)
+function planOp(op, cur) {
+  const ch = {}, skip = [];
+  const add = (p, b, a) => { const e = {}; if (b !== NONE) e.b = cloneV(b); if (a !== NONE) e.a = cloneV(a); ch[p.join(SEP)] = e; };
+  if (op.items) {
+    const items = isPlain(cur.items) ? cur.items : {};
+    for (const [sku, v] of Object.entries(op.items)) {
+      const old = sku in items ? items[sku] : NONE;
+      if (v === null) { if (old === NONE) skip.push(sku); else add(['items', sku], old, NONE); }
+      else if (!isPlain(v)) { if (!same(old, v)) add(['items', sku], old, v); }
+      else if (old === NONE) { if (v.n) add(['items', sku], NONE, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null))); else skip.push(sku); }
+      else if (!isPlain(old)) skip.push(sku);
+      else for (const [f, x] of Object.entries(v)) {
+        const o = f in old ? old[f] : NONE;
+        if (x === null) { if (o !== NONE) add(['items', sku, f], o, NONE); }
+        else if (!same(o, x)) add(['items', sku, f], o, x);
+      }
+    }
+  }
+  if (op.merge) {
+    const walk = (pv, cv, p) => {
+      for (const [k, x] of Object.entries(pv)) {
+        const o = isPlain(cv) && k in cv ? cv[k] : NONE, q = [...p, k];
+        if (x === null) { if (o !== NONE) add(q, o, NONE); }
+        else if (isPlain(x) && isPlain(o)) walk(x, o, q);
+        else if (!same(o, x)) add(q, o, x);
+      }
+    };
+    walk(op.merge, cur, []);
+  }
+  return { ch, skip };
+}
+const plainTx = { get: r => F.getDoc(r) };
+async function readUpdates(tx = plainTx) {
+  const s = await tx.get(F.doc(fs, 'costs', 'updates'));
+  return s.exists() ? (s.data().list || {}) : {};
+}
+async function planUpdate(u, tx = plainTx) {
+  checkUpdate(u);
+  const docs = {};
+  for (const op of u.ops) {
+    const s = await tx.get(F.doc(fs, op.doc)), cur = s.exists() ? s.data() : {};
+    const { ch, skip } = planOp(op, cur), next = cloneV(cur);
+    for (const [k, e] of Object.entries(ch)) putP(next, k.split(SEP), 'a' in e ? e.a : NONE);
+    docs[op.doc] = { ch, skip, next, existed: s.exists() };
+  }
+  return docs;
+}
+const sizeOf = v => JSON.stringify(v).length;
+const updates = {
+  list: () => readUpdates(),
+  preview: async u => { const list = await readUpdates(); const docs = await planUpdate(u); return { status: list[u.id]?.status || null, docs: Object.fromEntries(Object.entries(docs).map(([p, d]) => [p, { ch: d.ch, skip: d.skip }])) }; },
+  async apply(u) {
+    checkUpdate(u);
+    const rid = 'upd_' + u.id, at = new Date().toISOString(), by = auth.currentUser?.email || '';
+    return F.runTransaction(fs, async tx => {
+      const list = await readUpdates(tx);
+      if (list[u.id]?.status === 'aktif') throw new Error('Update ini sudah diterapkan. Batalkan dulu kalau mau menerapkan ulang.');
+      const docs = await planUpdate(u, tx);
+      const ch = {}; let n = 0;
+      for (const [p, d] of Object.entries(docs)) {
+        const k = Object.keys(d.ch).length; if (!k) continue;
+        if (sizeOf(d.next) > 950000) throw new Error('Data ' + p + ' jadi terlalu besar untuk disimpan.');
+        ch[p] = d.ch; n += k;
+      }
+      if (!n) throw new Error('Tidak ada yang berubah: data sudah sama dengan isi update ini.');
+      // kept as one text field: a map with thousands of entries would hit Firestore's per-document index limit
+      const rec = { id: u.id, judul: String(u.judul || u.id), at, by, ch: JSON.stringify(ch) };
+      if (sizeOf(rec) > 950000) throw new Error('Catatan update terlalu besar. Minta Claude memecah update ini jadi beberapa file.');
+      for (const [p, d] of Object.entries(docs)) if (ch[p]) tx.set(F.doc(fs, p), d.next);
+      tx.set(F.doc(fs, 'costs', rid), rec);
+      tx.set(F.doc(fs, 'costs', 'updates'), { list: { ...list, [u.id]: { judul: rec.judul, at, by, status: 'aktif', n } } });
+      return { n, skip: Object.values(docs).reduce((a, d) => a + d.skip.length, 0) };
+    });
+  },
+  // put back what the update replaced. Values changed again after the update are counted as "conflicts" and also go back.
+  async undo(id, dryRun = false) {
+    const run = async tx => {
+      const list = await readUpdates(tx);
+      if (list[id]?.status !== 'aktif') throw new Error('Update ini tidak aktif.');
+      const s = await tx.get(F.doc(fs, 'costs', 'upd_' + id));
+      if (!s.exists()) throw new Error('Catatan update ini tidak ditemukan, jadi tidak bisa dibatalkan otomatis.');
+      const raw = s.data().ch, ch = typeof raw === 'string' ? JSON.parse(raw) : raw, cur = {}, out = {};
+      for (const p of Object.keys(ch)) { const d = await tx.get(F.doc(fs, p)); cur[p] = d.exists() ? d.data() : {}; }
+      let n = 0, conflicts = 0, skipped = 0;
+      for (const [p, entries] of Object.entries(ch)) {
+        const next = cloneV(cur[p]);
+        for (const [k, e] of Object.entries(entries)) {
+          const path = k.split(SEP);
+          if (!same(getP(cur[p], path), 'a' in e ? e.a : NONE)) conflicts++;
+          if (path[0] === 'items' && path.length > 2 && getP(next, path.slice(0, -1)) === NONE) { skipped++; continue; }
+          putP(next, path, 'b' in e ? e.b : NONE); n++;
+        }
+        out[p] = next;
+      }
+      if (!dryRun) {
+        for (const [p, d] of Object.entries(out)) tx.set(F.doc(fs, p), d);
+        tx.set(F.doc(fs, 'costs', 'updates'), { list: { ...list, [id]: { ...list[id], status: 'dibatalkan', batalAt: new Date().toISOString(), batalBy: auth.currentUser?.email || '' } } });
+      }
+      return { n, conflicts, skipped };
+    };
+    return dryRun ? run(plainTx) : F.runTransaction(fs, run);
+  }
+};
 
 // ---------- staff list (owner)
 const staff = {
@@ -329,7 +466,7 @@ function start(u, role) {
   if (started) return; started = true;
   $g()?.remove();
   const email = (u.email || '').toLowerCase();
-  window.BCC = { imgUrl, imgBytes, imgDataUrl: id => imgCache.get(id) || loadImg(id), email, role, staff, exportAll, importAll, signOut: () => A.signOut(auth) };
+  window.BCC = { imgUrl, imgBytes, imgDataUrl: id => imgCache.get(id) || loadImg(id), email, role, staff, updates, exportAll, importAll, signOut: () => A.signOut(auth) };
   const user = { me: async () => ({ id: u.uid, isOwner: role === 'owner', name: email }), can: async () => true, id: async () => u.uid };
   const assets = { async upload(blob) { const id = rid(); const d = await shrink(blob); await F.setDoc(F.doc(fs, 'imgs', id), { d, at: new Date().toISOString(), by: u.uid }); imgCache.set(id, d); return { id }; } };
   const downloads = { async save({ filename, data }) {
