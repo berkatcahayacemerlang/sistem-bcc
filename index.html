@@ -419,12 +419,51 @@ function render(){
 function tiers(){ return S.pub.tiers || []; }
 function tierIdx(qty){ const t=tiers(); for (let i=0;i<t.length;i++){ const r=t[i]; if (qty>=r.dari && (r.sampai==null || qty<=r.sampai)) return i; } return t.length-1; }
 function tierLabel(i){ const r=tiers()[i]; if(!r) return ''; return r.sampai==null ? `${r.dari}+ unit` : `${r.dari}–${r.sampai} unit`; }
+// ---------- WA price for customers who come from a marketplace (small quantities):
+// suggestion = marketplace price − standard discount; floor = the higher of what the marketplace would net and modal ÷ (1 − floor margin)
+const WA_DEF = {pot:{'High Mast':0.149,'High Bay':0.171,'PJU Solar':0.151,'Lampu Sorot':0.175,'PJU AC':0.177,'Lainnya':0.17}, diskon:0.08, lantai:0.25, maxQty:9, bulatBesar:5000, bulatKecil:1000, batasBesar:1000000};
+function waSet(){ const w = S.pub?.waMP || {}; return {...WA_DEF, ...w, pot:{...WA_DEF.pot, ...(w.pot||{})}}; }
+function waKat(k){ k = String(k||'').toLowerCase(); if (k.includes('high mast')) return 'High Mast'; if (k.includes('high bay')) return 'High Bay'; if (k.includes('pju solar')) return 'PJU Solar'; if (k.includes('sorot')) return 'Lampu Sorot'; if (k.includes('pju') || k.includes('jalan')) return 'PJU AC'; return 'Lainnya'; }
+const waBulat = (mp, W) => mp >= W.batasBesar ? W.bulatBesar : W.bulatKecil;
+const waPot = (k, W) => W.pot[waKat(k)] ?? W.pot.Lainnya;
+// owner side (needs modal); stored on the product as wf (floor) and ws (suggestion) so staff never need the modal
+function waFor(modal, mp, k, W = waSet()){
+  if (!(mp > 0) || !(modal > 0)) return {wf:0, ws:0};
+  const r = waBulat(mp, W), bersih = mp * (1 - waPot(k, W));
+  const wf = Math.ceil(Math.max(bersih, modal / (1 - W.lantai)) / r - 1e-9) * r;
+  return {wf, ws: Math.max(Math.ceil(mp * (1 - W.diskon) / r - 1e-9) * r, wf)};
+}
+// with the voucher the customer sees: cheaper after voucher than our floor → send them to checkout on the marketplace
+function waDeal(p, vPct, vMax){
+  if (!(p?.mp > 0) || !(p.wf > 0)) return null;
+  const r = waBulat(p.mp, waSet()), cut = p.mp * (+vPct||0), J = p.mp - Math.min(cut, +vMax > 0 ? +vMax : cut);
+  if (J < p.wf) return {mode:'mp', J, harga:null};
+  if (J <= p.ws) return {mode:'voucher', J, harga: Math.max(Math.floor((J - 1) / r) * r, p.wf)};
+  return {mode:'saran', J, harga:p.ws};
+}
+function waLinePrice(p, plus, d, qty){
+  if (!d?.leadMP || qty > waSet().maxQty) return null;
+  const dl = waDeal(p, d.vPct, d.vMax); return dl && dl.harga ? dl.harga + plus : null;
+}
+function waHint(chk, f){
+  const w = chk.wa, dl = w.deal;
+  let s = `Lead marketplace · harga MP ${rp(w.mp)} · saran WA ${rp(w.ws)} · batas bawah ${rp(w.wf)}`;
+  if (dl && dl.mode === 'mp') s += ` · setelah voucher MP ${rp(dl.J)}, lebih murah dari batas: sarankan checkout di marketplace`;
+  else if (dl && dl.mode === 'voucher') s += ` · setelah voucher MP ${rp(dl.J)}: kasih ${rp(dl.harga + w.plus)}`;
+  return s + (f < 1 ? ` · setelah diskon ${rp(chk.eff)}` : '');
+}
 // f = discount factor of the whole invoice, so an invoice discount cannot slip under the price floors
-function lineCheck(line, f=1){
+// doc: the invoice; a marketplace lead for a small quantity uses the WA floor instead of the tier floors
+function lineCheck(line, f=1, doc=null){
   const p = S.cat[line.sku];
   if (!p) return {level:'manual'};
   const qty = Math.max(1, +line.qty||1), ti = tierIdx(qty), sm = S.pub.staffMaxTier ?? 2;
   const plus = aliasPlus(line);
+  if (doc?.leadMP && qty <= waSet().maxQty && p.mp > 0 && p.wf > 0){
+    const harga = (+line.harga||0) * f, floor = p.wf + plus;
+    const wa = {mp:p.mp, ws:p.ws + plus, wf:floor, plus, deal:waDeal(p, doc.vPct, doc.vMax)};
+    return {level: harga < floor - 0.5 ? 'izin' : 'ok', ti, floorTier:floor, floorStaff:floor, normal:p.h[0] + plus, eff:harga, wa};
+  }
   const floorTier = p.h[1+ti] + plus, floorStaff = p.h[1+Math.min(ti, sm)] + plus;
   const harga = (+line.harga||0) * f;
   const normal = p.h[0] + plus;
@@ -433,8 +472,8 @@ function lineCheck(line, f=1){
   return {level:'ok', ti, floorTier, floorStaff, normal, eff:harga};
 }
 function discFactor(inv){ const t=totals(inv); return t.sub>0 ? Math.max(0, (t.sub - t.diskon)/t.sub) : 1; }
-function invNeedsApproval(inv){ const f=discFactor(inv); return (inv.items||[]).some(l => lineCheck(l, f).level!=='ok'); }
-function approvalKey(inv){ return hash((inv.items||[]).map(l => `${l.sku||l.nama}|${l.qty}|${l.harga}`).join(';') + `|d${inv.diskon||0}${inv.diskonTipe||''}`); }
+function invNeedsApproval(inv){ const f=discFactor(inv); return (inv.items||[]).some(l => lineCheck(l, f, inv).level!=='ok'); }
+function approvalKey(inv){ return hash((inv.items||[]).map(l => `${l.sku||l.nama}|${l.qty}|${l.harga}`).join(';') + `|d${inv.diskon||0}${inv.diskonTipe||''}` + (inv.leadMP ? `|mp${inv.vPct||0}/${inv.vMax||0}` : '')); }
 function isApproved(inv){ const a=S.appr[inv.id]; return !!a && a.key===approvalKey(inv); }
 function totals(inv){
   const sub = (inv.items||[]).reduce((s,l)=> s + (+l.qty||0)*(+l.harga||0), 0);
@@ -528,7 +567,8 @@ function renderInvoiceRight(){
         el('li',{},'Klik "Invoice baru", pilih pelanggan (atau tambah pelanggan baru).'),
         el('li',{},'Tambah barang dan isi jumlah unit. Harga awal otomatis harga normal; batas harga mengikuti tier jumlah unit.'),
         el('li',{},'Simpan sebagai penawaran (draft) lalu unduh PDF penawaran, atau Finalkan untuk invoice.'),
-        el('li',{},'Harga di bawah batas tanpa izin otomatis dikirim ke pemilik untuk disetujui.')),
+        el('li',{},'Harga di bawah batas tanpa izin otomatis dikirim ke pemilik untuk disetujui.'),
+        el('li',{},'Customer dari Tokopedia/Shopee yang beli sedikit: centang "Lead dari marketplace" supaya harga awal dan batasnya mengikuti harga WA lead marketplace.')),
       el('div',{class:'notice n-info small'}, `Tier saat ini: `, tiers().map((t,i)=>`${t.nama} ${tierLabel(i)}`).join(' · '))));
     return;
   }
@@ -543,6 +583,7 @@ function renderInvoiceRight(){
     el('button',{class:'b ghost',type:'button',onclick:closeDraft},'Tutup')));
   // customer
   pane.append(customerPicker(d, locked));
+  pane.append(leadMPBox(d, locked));
   // meta
   pane.append(el('div',{class:'fields'},
     el('label',{class:'f'},'Tanggal', el('input',{id:'f-tgl',type:'date',value:d.tanggal,disabled:locked,onchange:e=>{d.tanggal=e.target.value;}})),
@@ -608,7 +649,7 @@ function updateTotals(){
 function updateApprovalBox(){
   const box=$('#apprBox'); if(!box||!S.draft) return; const d=S.draft;
   const f = discFactor(d);
-  const checks = (d.items||[]).map(l => lineCheck(l, f));
+  const checks = (d.items||[]).map(l => lineCheck(l, f, d));
   const nIzin = checks.filter(c=>c.level==='izin').length, nBawah = checks.filter(c=>c.level==='bawah').length, nManual = checks.filter(c=>c.level==='manual').length;
   box.replaceChildren();
   if (S.owner) { if (nIzin+nBawah+nManual) box.append(el('div',{class:'notice n-info small'},'Anda pemilik: invoice ini tidak perlu izin.')); return; }
@@ -670,17 +711,43 @@ function customerPicker(d, locked){
 }
 
 // line items
+// lines still on an automatic price follow the switch and the voucher; prices typed by hand stay as they are
+function applyLeadMP(d, on){
+  for (const l of d.items||[]){
+    const p = S.cat[l.sku]; if (!p) continue;
+    const plus = aliasPlus(l), q = Math.max(1, +l.qty||1), normal = p.h[0] + plus;
+    if (on){ const wa = waLinePrice(p, plus, {...d, leadMP:true}, q); if (wa != null && (l.hargaAuto === 'wa' || (+l.harga||0) === normal)){ l.harga = wa; l.hargaAuto = 'wa'; } }
+    else if (l.hargaAuto === 'wa'){ l.harga = normal; delete l.hargaAuto; }
+  }
+}
+function leadMPBox(d, locked){
+  const box = el('div',{class:'notice n-info small stack',style:'gap:6px'});
+  const after = () => { draw(); if (S.redrawLinesFull) S.redrawLinesFull(); };
+  const draw = () => {
+    const W = waSet();
+    const kids = [el('label',{class:'row',style:'gap:8px;font-weight:600;cursor:pointer'},
+      el('input',{type:'checkbox',id:'f-leadmp',checked:!!d.leadMP,disabled:locked,onchange:e=>{ const on = e.target.checked; if (on){ d.leadMP = true; applyLeadMP(d, true); } else { applyLeadMP(d, false); d.leadMP = false; delete d.vPct; delete d.vMax; } after(); }}),
+      'Lead dari marketplace (customer datang dari Tokopedia/Shopee)')];
+    if (d.leadMP) kids.push(
+      el('div',{}, `Untuk 1–${W.maxQty} pcs harga awal = harga marketplace −${+(W.diskon*100).toFixed(1)}%, dengan batas bawah pendapatan bersih marketplace atau margin ${+(W.lantai*100).toFixed(1)}%. Di bawah batas perlu izin pemilik. Isi voucher yang dilihat customer di marketplace kalau ada.`),
+      el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'},
+        el('label',{class:'f',style:'max-width:150px'},'Voucher MP (%)', el('input',{id:'f-vpct',type:'number',min:0,max:90,step:1,value:+((d.vPct||0)*100).toFixed(1),disabled:locked,onchange:e=>{ d.vPct = Math.max(0, Math.min(0.9, (+e.target.value||0)/100)); applyLeadMP(d, true); after(); }})),
+        el('label',{class:'f',style:'max-width:180px'},'Maks voucher (Rp)', el('input',{id:'f-vmax',type:'number',min:0,step:1000,value:d.vMax||'',placeholder:'tanpa batas',disabled:locked,onchange:e=>{ d.vMax = +e.target.value||0; applyLeadMP(d, true); after(); }}))));
+    box.replaceChildren(...kids);
+  };
+  draw(); return box;
+}
 function linesEditor(d, locked){
   const box = el('div',{class:'stack',style:'gap:8px'});
   let drawing = false;
   const draw = () => { if (drawing) return; drawing = true; try { drawInner(); } finally { drawing = false; } };
   const pillFor = chk => chk.level==='ok' ? el('span',{class:'pill p-ok'},'OK') : chk.level==='izin' ? el('span',{class:'pill p-izin'},'Perlu izin') : chk.level==='bawah' ? el('span',{class:'pill p-bawah'},'Di bawah tier') : el('span',{class:'pill p-manual'},'Di luar daftar');
-  const hintFor = (chk, p, f) => p ? `${tiers()[chk.ti]?.nama||''} (${tierLabel(chk.ti)}) · normal ${rp(chk.normal)} · batas tanpa izin ${rp(chk.floorStaff)}` + (chk.floorTier<chk.floorStaff?` · batas tier ${rp(chk.floorTier)}`:'') + (f<1?` · setelah diskon ${rp(chk.eff)}`:'') : 'Barang di luar daftar harga, perlu izin pemilik.';
+  const hintFor = (chk, p, f) => (p && chk.wa) ? waHint(chk, f) : p ? `${tiers()[chk.ti]?.nama||''} (${tierLabel(chk.ti)}) · normal ${rp(chk.normal)} · batas tanpa izin ${rp(chk.floorStaff)}` + (chk.floorTier<chk.floorStaff?` · batas tier ${rp(chk.floorTier)}`:'') + (f<1?` · setelah diskon ${rp(chk.eff)}`:'') : 'Barang di luar daftar harga, perlu izin pemilik.';
   let refs = [];
   // after qty/price/discount changes: refresh status, hint, line total and totals without touching the inputs
   const refreshStatus = () => {
     const f = discFactor(d);
-    for (const r of refs){ const chk = lineCheck(r.l, f); r.pillTd.replaceChildren(pillFor(chk)); r.hintEl.textContent = hintFor(chk, S.cat[r.l.sku], f); r.sumTd.textContent = rp((+r.l.qty||0)*(+r.l.harga||0)); }
+    for (const r of refs){ const chk = lineCheck(r.l, f, d); r.pillTd.replaceChildren(pillFor(chk)); r.hintEl.textContent = hintFor(chk, S.cat[r.l.sku], f); r.sumTd.textContent = rp((+r.l.qty||0)*(+r.l.harga||0)); }
     updateTotals(); updateApprovalBox(); renderActions();
   };
   const drawInner = () => {
@@ -689,7 +756,7 @@ function linesEditor(d, locked){
     const f = discFactor(d);
     refs = [];
     d.items.forEach((l, idx) => {
-      const chk = lineCheck(l, f); const p = S.cat[l.sku];
+      const chk = lineCheck(l, f, d); const p = S.cat[l.sku];
       const pill = pillFor(chk);
       const hint = hintFor(chk, p, f);
       const ket = el('textarea',{class:'ket',id:'f-ket-'+idx,rows:Math.max(1,(l.ket||'').split('\n').length),placeholder:'+ Spesifikasi (opsional)',value:l.ket||'',disabled:locked,'aria-label':'Keterangan barang',
@@ -733,7 +800,7 @@ function linesEditor(d, locked){
           oninput:e=>{ const v = parseInt(e.target.value); if (v > 0){ l.qty = v; refreshStatus(); } },
           onblur:e=>{ if (String(e.target.value) !== String(l.qty)) e.target.value = l.qty; }})),
         el('td',{'data-label':'Harga satuan'}, el('input',{class:'price',type:'number',inputmode:'numeric',min:0,step:5000,id:'f-h-'+idx,value:l.harga,disabled:locked,'aria-label':'Harga satuan',
-          oninput:e=>{ if (e.target.value === '') return; const v = +e.target.value; if (isFinite(v) && v >= 0){ l.harga = v; refreshStatus(); } },
+          oninput:e=>{ if (e.target.value === '') return; const v = +e.target.value; if (isFinite(v) && v >= 0){ l.harga = v; delete l.hargaAuto; refreshStatus(); } },
           onblur:e=>{ if (String(e.target.value) !== String(l.harga)) e.target.value = l.harga; }})),
         sumTd, pillTd,
         el('td',{style:'text-align:right'}, locked ? null : el('button',{class:'b ghost',type:'button','aria-label':'Hapus barang',onclick:()=>{ d.items.splice(idx,1); draw(); }},'✕'))));
@@ -744,7 +811,7 @@ function linesEditor(d, locked){
     if (!locked) box.append(productAdder(d, draw));
     updateTotals(); updateApprovalBox(); renderActions();
   };
-  S.redrawLines = refreshStatus;
+  S.redrawLines = refreshStatus; S.redrawLinesFull = draw;
   draw(); return box;
 }
 function productAdder(d, after){
@@ -770,7 +837,8 @@ function productAdder(d, after){
     const aid = a ? a.id : '';
     const ex = d.items.find(l => l.sku===p.sku && (l.alias||'')===aid);
     if (ex) ex.qty += 1;
-    else d.items.push({sku:p.sku, asli:p.n, alias:aid, nama: a ? a.n : p.n, garansi: a ? cleanGaransi(a.garansi) : '', ket: a ? (a.ket||'') : '', qty:1, harga: p.h[0] + (a ? (+a.plus||0) : 0)});
+    else { const plus = a ? (+a.plus||0) : 0, wa = waLinePrice(p, plus, d, 1);
+      d.items.push({sku:p.sku, asli:p.n, alias:aid, nama: a ? a.n : p.n, garansi: a ? cleanGaransi(a.garansi) : '', ket: a ? (a.ket||'') : '', qty:1, harga: wa ?? (p.h[0] + plus), ...(wa != null ? {hargaAuto:'wa'} : {})}); }
     inp.value=''; dl.hidden=true; after();
   };
   const add = p => {
@@ -1835,7 +1903,9 @@ function viewPrices(app){
   const t = tiers(), sm = S.pub.staffMaxTier ?? 2;
   const head = el('tr',{}, el('th',{},'Produk'), S.owner?el('th',{class:'num'},'Modal'):null, el('th',{class:'num'},'Normal'),
     ...t.map((r,i)=>el('th',{class:'num'}, el('div',{class:'tierhead'}, r.nama, el('small',{}, tierLabel(i) + (i>sm?' · izin':''))))),
-    el('th',{class:'num'},'Min Tokopedia'), el('th',{class:'num'},'Min Shopee'), S.owner?el('th',{}):null);
+    el('th',{class:'num'},'Min Tokopedia'), el('th',{class:'num'},'Min Shopee'), el('th',{class:'num'},'Harga MP'),
+    el('th',{class:'num'}, el('div',{class:'tierhead'}, 'WA lead MP', el('small',{}, 'saran · batas'))), S.owner?el('th',{}):null);
+  const W = waSet();
   const tb = el('tbody');
   for (const p of rows.slice(0,300)){
     const modal = S.costs[p.sku];
@@ -1844,9 +1914,10 @@ function viewPrices(app){
         aliasesFor(p.sku).length ? el('div',{class:'small',style:'color:var(--accent-text);margin-top:2px'}, 'Dijual sebagai: ' + aliasesFor(p.sku).map(a=>a.n).join(', ')) : null,
         itemImgs(p).length ? el('div',{class:'small muted',style:'margin-top:2px'}, itemImgs(p).length + ' gambar penawaran') : null),
       S.owner?el('td',{class:'num'}, modal?fmt(modal):'–'):null,
-      el('td',{class:'num',style:'font-weight:600'}, fmt(p.h[0])),
+      el('td',{class:'num',style:'font-weight:600'}, fmt(p.h[0]), (p.mp > 0 && p.h[0] < p.mp * (1 - waPot(p.k, W))) ? el('div',{class:'small',style:'color:var(--bad);font-weight:500',title:'Harga normal lebih murah dari pendapatan bersih kalau barang ini dijual di marketplace'},'< bersih MP') : null),
       ...t.map((r,i)=>el('td',{class:'num',style:i>sm?'color:var(--muted)':''}, fmt(p.h[1+i]))),
-      el('td',{class:'num'}, fmt(p.tp)), el('td',{class:'num'}, fmt(p.sp)),
+      el('td',{class:'num'}, fmt(p.tp)), el('td',{class:'num'}, fmt(p.sp)), el('td',{class:'num'}, p.mp > 0 ? fmt(p.mp) : '–'),
+      el('td',{class:'num'}, p.ws > 0 ? el('div',{}, el('div',{style:'font-weight:600'}, fmt(p.ws)), el('div',{class:'small muted'}, fmt(p.wf))) : '–'),
       S.owner?el('td',{}, el('button',{class:'b ghost',type:'button',onclick:()=>productDialog(p)},'Ubah')):null));
   }
   const inp = el('input',{class:'search',id:'priceQ',type:'search',placeholder:'Cari produk atau SKU…',value:S.priceQ,oninput:e=>{S.priceQ=e.target.value; viewPrices(app); const n=$('#priceQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
@@ -1934,7 +2005,7 @@ function aliasDialog(a){
 function productDialog(p){
   const dlg=$('#dlg'); const isNew=!p;
   const f={sku:el('input',{id:'p-sku',value:p?.sku||'',disabled:!isNew,placeholder:'BCC-HIM-...'}), n:el('input',{id:'p-n',value:p?.n||''}), k:el('input',{id:'p-k',value:p?.k||''}),
-    g:el('select',{id:'p-g'}, ...['A','B','C'].map(v=>el('option',{value:v,selected:(p?.g||'B')===v},v))), modal:el('input',{id:'p-m',type:'number',min:0,step:1000,value:S.costs[p?.sku]||''})};
+    g:el('select',{id:'p-g'}, ...['A','B','C'].map(v=>el('option',{value:v,selected:(p?.g||'B')===v},v))), modal:el('input',{id:'p-m',type:'number',min:0,step:1000,value:S.costs[p?.sku]||''}), mp:el('input',{id:'p-mp',type:'number',min:0,step:1000,value:p?.mp||'',placeholder:'kosong kalau tidak dijual di marketplace'})};
   const msg=el('div',{class:'small',style:'color:var(--bad)'});
   let pImgs = itemImgs(p);
   const pPick = multiImagePicker(pImgs, v => { pImgs = v; }, 'Dipakai di lampiran PDF penawaran kalau barang ini dijual dengan nama aslinya.');
@@ -1944,14 +2015,16 @@ function productDialog(p){
       if (!/^[A-Z0-9_\-.~:@+]+$/.test(sku)){ msg.textContent='SKU hanya boleh huruf, angka, dan tanda - _ .'; return; }
       if (!S.pricing){ msg.textContent='Pengaturan margin belum ada.'; return; }
       const b = p ? p.b : [...Array(NB_CAT).keys()].sort((a,c)=>Object.keys(S.catB[a]||{}).length-Object.keys(S.catB[c]||{}).length)[0];
-      const item = {n:f.n.value.trim(), k:f.k.value.trim()||'Lainnya', g:f.g.value, q:p?.q||0, imgs:pImgs, img:'', ...priceFor(modal, f.g.value)};
+      const mpv = Math.max(0, +f.mp.value||0), kat = f.k.value.trim()||'Lainnya';
+      const item = {n:f.n.value.trim(), k:kat, g:f.g.value, q:p?.q||0, imgs:pImgs, img:'', ...priceFor(modal, f.g.value), mp:mpv, ...waFor(modal, mpv, kat)};
       try{ await S.db.doc('costs/all').update({items:{[sku]:modal}}); await S.db.doc('catalog/b'+b).update({items:{[sku]:item}}); dlg.close(); toast('Produk disimpan dan harga dihitung ulang.'); }
       catch(err){ console.error(err); msg.textContent='Gagal menyimpan.'; }
     }},
     el('h3',{}, isNew?'Tambah produk':'Ubah produk'),
     el('div',{class:'fields'}, el('label',{class:'f'},'SKU',f.sku), el('label',{class:'f'},'Kelompok',f.g)),
     el('label',{class:'f'},'Nama barang',f.n), el('div',{class:'fields'}, el('label',{class:'f'},'Kategori',f.k), el('label',{class:'f'},'Modal per unit (Rp)',f.modal)),
-    el('p',{class:'small muted',style:'margin:0'},'Harga normal dan semua tier dihitung otomatis dari modal dan margin kelompok di Pengaturan.'),
+    el('label',{class:'f'},'Harga marketplace (Rp)', f.mp),
+    el('p',{class:'small muted',style:'margin:0'},'Harga normal dan semua tier dihitung otomatis dari modal dan margin kelompok di Pengaturan. Harga marketplace dipakai untuk harga WA lead marketplace.'),
     el('div',{class:'small muted',style:'font-weight:600'},'Gambar untuk penawaran'), pPick, msg,
     el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Simpan'))));
   dlg.showModal();
@@ -1971,7 +2044,7 @@ function viewApprovals(app){
     const tb=el('tbody');
     const f = discFactor(i);
     for (const l of i.items||[]){
-      const c=lineCheck(l, f), modal=S.costs[l.sku]; if (modal) mod+=modal*l.qty;
+      const c=lineCheck(l, f, i), modal=S.costs[l.sku]; if (modal) mod+=modal*l.qty;
       const eff = (+l.harga||0)*f;
       const mg = modal && eff ? (eff-modal)/eff : null;
       tb.append(el('tr',{}, el('td',{}, l.nama, (l.asli && l.asli!==l.nama) ? el('div',{class:'hint'},'Barang asli: '+l.asli) : null), el('td',{class:'num'},fmt(l.qty)), el('td',{class:'num'},fmt(l.harga), f<1?el('div',{class:'hint'},'stlh diskon '+fmt(eff)):null),
@@ -2040,7 +2113,7 @@ function viewSettings(app){
       if (badRek){ toast('Lengkapi bank, atas nama, dan nomor setiap rekening, atau hapus barisnya.'); return; }
       toko.rekList = toko.rekList.map(r => ({id:r.id||rid('r'), bank:r.bank.trim(), nama:r.nama.trim(), no:r.no.trim(), def:!!r.def}));
       pub.toko = toko; pub.syarat = {catHarga:(sy.catHarga||'').trim(), termin:(sy.termin||'').trim(), garansi:(sy.garansi||'').trim(), berlakuHari:+sy.berlakuHari||7};
-      try{ await S.db.doc('settings/public').set(pub); toast('Pengaturan disimpan.'); }catch(e){ console.error(e); toast('Gagal menyimpan.'); } }},'Simpan pengaturan toko');
+      try{ await S.db.doc('settings/public').set({...pub, waMP: S.pub?.waMP ?? pub.waMP}); toast('Pengaturan disimpan.'); }catch(e){ console.error(e); toast('Gagal menyimpan.'); } }},'Simpan pengaturan toko');
   const wrap = el('div',{class:'stack'}, el('h2',{},'Pengaturan'), store, rekBox, syBox, tierBox, el('div',{class:'row'},saveStore));
   if (P){
     const labels = ['Normal', ...pub.tiers.map(r=>r.nama)];
@@ -2057,8 +2130,27 @@ function viewSettings(app){
           for (const g of ['A','B','C']){ const a=P.groups[g]; if (a.some(x=>!(x>0&&x<0.9))){ toast('Margin harus antara 0 dan 90%.'); return; } for (let i=1;i<a.length;i++) if (a[i]>a[i-1]){ toast(`Kelompok ${g}: margin tier tidak boleh lebih tinggi dari tier sebelumnya.`); return; } }
           try{ await S.db.doc('settings/pricing').set(P); S.pricing=P; prog.textContent='Menghitung ulang harga…'; await recomputeAll(prog); }catch(e){ console.error(e); toast('Gagal menyimpan margin.'); } }},'Simpan margin & hitung ulang semua harga'), prog)));
   }
-  if (S.owner) wrap.append(staffPanel(), backupPanel());
+  if (S.owner) wrap.append(waPanel(), staffPanel(), backupPanel());
   app.replaceChildren(wrap);
+}
+// ---------- WA price for marketplace leads (owner)
+function waPanel(){
+  const W = JSON.parse(JSON.stringify(waSet()));
+  const pct = (obj, k, lab, id) => el('label',{class:'f'}, lab, el('input',{id, type:'number',min:0,max:90,step:0.1,value:+(obj[k]*100).toFixed(1),oninput:e=>{ obj[k] = (+e.target.value||0)/100; }}));
+  const prog = el('div',{class:'small muted'});
+  const btn = el('button',{class:'b primary',type:'button'},'Simpan & hitung ulang harga WA');
+  btn.onclick = async () => {
+    if (!(W.lantai > 0 && W.lantai < 0.9) || !(W.diskon >= 0 && W.diskon < 0.5)){ toast('Cek lagi angka diskon dan margin lantai.'); return; }
+    btn.disabled = true;
+    try{ await S.db.doc('settings/public').update({waMP: W}); S.pub = {...S.pub, waMP: W}; prog.textContent = 'Menghitung ulang…'; await recomputeAll(prog); }
+    catch(e){ console.error(e); toast('Gagal menyimpan.'); } finally{ btn.disabled = false; }
+  };
+  return el('div',{class:'panel stack'}, el('h3',{},'Harga WA untuk lead marketplace (khusus pemilik)'),
+    el('div',{class:'small muted'},'Dipakai kalau di penawaran/invoice dicentang "Lead dari marketplace" dan jumlahnya sedikit. Harga saran = harga marketplace − diskon standar. Batas bawah = yang lebih tinggi antara pendapatan bersih marketplace (harga MP − potongan kategori) dan modal ÷ (1 − margin lantai). Harga marketplace per produk diisi di Daftar Harga › Ubah.'),
+    el('div',{class:'fields'}, ...Object.keys(W.pot).map(k => pct(W.pot, k, 'Potongan MP ' + k + ' (%)', 'wa-pot-' + k.replace(/\W/g,'')))),
+    el('div',{class:'fields'}, pct(W, 'diskon', 'Diskon standar dari harga MP (%)', 'wa-disk'), pct(W, 'lantai', 'Margin lantai WA (%)', 'wa-lantai'),
+      el('label',{class:'f'},'Berlaku sampai (pcs)', el('input',{id:'wa-max',type:'number',min:1,step:1,value:W.maxQty,oninput:e=>{ W.maxQty = Math.max(1, parseInt(e.target.value)||9); }}))),
+    el('div',{class:'row'}, btn), prog);
 }
 // ---------- staff access (owner): emails listed here may sign in and work; they never see costs or margins
 function staffPanel(){
@@ -2103,7 +2195,7 @@ async function recomputeAll(prog){
   let n=0;
   for (let b=0;b<NB_CAT;b++){
     const items = S.catB[b]||{}; const upd={};
-    for (const [sku,p] of Object.entries(items)){ const m=S.costs[sku]; if (!(m>0)) continue; upd[sku]=priceFor(m, p.g); n++; }
+    for (const [sku,p] of Object.entries(items)){ const m=S.costs[sku]; if (!(m>0)) continue; upd[sku]={...priceFor(m, p.g), ...(p.mp > 0 ? waFor(m, p.mp, p.k) : {})}; n++; }
     if (Object.keys(upd).length) await S.db.doc('catalog/b'+b).update({items:upd});
     prog.textContent = `Menghitung ulang harga… ${b+1}/${NB_CAT}`;
   }
