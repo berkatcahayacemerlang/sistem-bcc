@@ -1,0 +1,33 @@
+rules_version = '2';
+// Sistem BCC — access rules.
+// Owner: bcahayacemerlang@gmail.com (verified email). Staff: verified emails listed in /staff.
+// Staff never read costs (modal) or pricing margins.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isOwner() { return signedIn() && myEmail() == 'bcahayacemerlang@gmail.com'; }
+    function isStaff() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/staff/$(myEmail()))
+        && get(/databases/$(database)/documents/staff/$(myEmail())).data.get('nonaktif', false) != true;
+    }
+    function member() { return isOwner() || isStaff(); }
+
+    match /costs/{id}            { allow read, write: if isOwner(); }
+    match /settings/pricing      { allow read, write: if isOwner(); }
+    match /settings/public       { allow read: if member(); allow write: if isOwner(); }
+    match /catalog/{id}          { allow read: if member(); allow write: if isOwner(); }
+    match /approvals/{id}        { allow read: if member(); allow write: if isOwner(); }
+    match /staff/{email}         { allow read: if isOwner() || (signedIn() && myEmail() == email); allow write: if isOwner(); }
+
+    match /invoices/{id}         { allow read, write: if member(); }
+    match /customers/{id}        { allow read, write: if member(); }
+    match /meta/{id}             { allow read, write: if member(); }
+    match /locks/{id}            { allow read, write: if member(); }
+    match /stok/{id}             { allow read, write: if member(); }
+    match /stokmut/{ym}/mut/{id} { allow read, write: if member(); }
+
+    match /imgs/{id}             { allow read, create: if member(); allow update, delete: if isOwner(); }
+  }
+}
