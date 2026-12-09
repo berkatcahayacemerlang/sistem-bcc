@@ -234,6 +234,32 @@ function el(tag, attrs, ...kids){
   for (const c of kids.flat()){ if (c==null||c===false) continue; e.append(c instanceof Node ? c : document.createTextNode(String(c))); }
   return e;
 }
+// Put freshly built content into a container, but keep the search box someone is typing in (input.search with an id).
+// Replacing that box makes the phone keyboard close and reopen, and it jumps back to letters while typing numbers.
+// Only the box and the elements around it stay; everything else comes from the fresh content.
+function mount(container, ...kids){
+  const fresh = el('div', {}, ...kids);
+  const keep = document.activeElement;
+  const twin = keep?.matches?.('input.search[id]') && container.contains(keep) ? fresh.querySelector('#' + CSS.escape(keep.id)) : null;
+  const pairs = [];
+  if (twin && twin.tagName === 'INPUT'){
+    let o = keep, n = twin;
+    while (n !== fresh && o && o !== container && o.tagName === n.tagName){ pairs.push([o, n]); o = o.parentNode; n = n.parentNode; }
+    if (n !== fresh || o !== container) pairs.length = 0;
+  }
+  if (!pairs.length){ container.replaceChildren(...fresh.childNodes); return; }
+  for (let i = pairs.length - 1; i >= 0; i--){
+    const [oKid, nKid] = pairs[i];
+    const oPar = i === pairs.length - 1 ? container : pairs[i + 1][0], nPar = i === pairs.length - 1 ? fresh : pairs[i + 1][1];
+    if (oKid !== keep){
+      for (const a of [...oKid.attributes]) if (!nKid.hasAttribute(a.name)) oKid.removeAttribute(a.name);
+      for (const a of nKid.attributes) if (oKid.getAttribute(a.name) !== a.value) oKid.setAttribute(a.name, a.value);
+    }
+    for (const c of [...oPar.childNodes]) if (c !== oKid) c.remove();
+    let before = true;
+    for (const c of [...nPar.childNodes]){ if (c === nKid){ before = false; continue; } if (before) oPar.insertBefore(c, oKid); else oPar.append(c); }
+  }
+}
 const fmt = n => (n==null||isNaN(n)) ? '–' : new Intl.NumberFormat('id-ID').format(Math.round(n));
 const rp = n => 'Rp ' + fmt(n);
 const todayISO = () => { const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
@@ -508,8 +534,8 @@ async function nextNo(counter, prefix){
 
 // ---------- INVOICE VIEW
 function viewInvoice(app){
-  const left = el('div',{class:'stack',id:'invLeft'}); const right = el('div',{id:'invRight'});
-  app.replaceChildren(el('div',{class:'grid2 inv-grid',id:'invGrid'}, left, right));
+  // same tab redrawn: keep the layout so the search box (and its keyboard) stays
+  if (!app.querySelector('#invGrid')) app.replaceChildren(el('div',{class:'grid2 inv-grid',id:'invGrid'}, el('div',{class:'stack',id:'invLeft'}), el('div',{id:'invRight'})));
   renderInvoiceList(); renderInvoiceRight();
 }
 function renderInvoiceList(){
@@ -518,7 +544,7 @@ function renderInvoiceList(){
   const filt = S.invFilter;
   let rows = S.inv.filter(i => filt==='semua' ? true : filt==='aktif' ? !['lunas','batal'].includes(i.status) : i.status===filt);
   if (q) rows = rows.filter(i => norm(`${i.no||''} ${i.noSph||''} ${i.cust?.nama} ${i.cust?.pt} ${i.cust?.hp}`).includes(q));
-  const search = el('input',{class:'search',id:'invQ',type:'search',placeholder:'Cari nomor, nama, HP…',value:S.invQ,oninput:e=>{S.invQ=e.target.value; S.invShow=30; renderInvoiceList(); const n=$('#invQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
+  const search = el('input',{class:'search',id:'invQ',type:'search',placeholder:'Cari nomor, nama, HP…',value:S.invQ,oninput:e=>{S.invQ=e.target.value; S.invShow=30; renderInvoiceList(); const n=$('#invQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
   const sel = el('select',{id:'invFilter','aria-label':'Status',onchange:e=>{S.invFilter=e.target.value; S.invShow=30; renderInvoiceList();}},
     ...[['aktif','Belum selesai'],['semua','Semua'],['draft','Draft'],['izin','Menunggu izin'],['final','Terkirim'],['dp','DP'],['lunas','Lunas'],['batal','Batal']].map(([v,l])=>el('option',{value:v,selected:S.invFilter===v},l)));
   const list = el('div',{class:'list',role:'listbox','aria-label':'Daftar invoice'});
@@ -534,7 +560,7 @@ function renderInvoiceList(){
       el('div',{}, el('span',{class:'pill p-'+i.status}, STATUS[i.status]||i.status))));
   }
   if (rows.length > lim) list.append(el('button',{class:'item',type:'button',style:'display:block;text-align:center;font-weight:600;color:var(--sea)',onclick:()=>{ S.invShow = lim + 30; renderInvoiceList(); }}, `Tampilkan 30 lagi (sisa ${fmt(rows.length - lim)})`));
-  left.replaceChildren(
+  mount(left,
     el('div',{class:'spread'}, el('h2',{},'Invoice'), el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:newInvoice},'Invoice baru')),
     el('div',{class:'row'}, search, sel),
     S.loaded.inv && rows.length ? el('div',{class:'small muted'}, `${fmt(rows.length)} dokumen` + (rows.length > lim ? ` · tampil ${fmt(lim)} terbaru` : '')) : null,
@@ -1501,11 +1527,14 @@ function viewStock(app){
   const seg = el('div',{class:'seg',role:'group','aria-label':'Bagian stok'}, ...[['catat','Catat'],['saldo','Saldo stok'],['riwayat','Riwayat']].map(([v,l]) =>
     el('button',{type:'button','aria-pressed':S.stokView===v?'true':'false',onclick:()=>{ S.stokView=v; viewStock(app); }}, l)));
   const body = el('div',{id:'stBody',class:'stack'});
-  app.replaceChildren(el('div',{class:'stack'}, el('div',{class:'spread'}, el('h2',{},'Stok'), seg), body));
+  const page = el('div',{class:'stack'}, el('div',{class:'spread'}, el('h2',{},'Stok'), seg), body);
+  const fill = S.stokErr || !S.loaded.mut || !S.loaded.saldo ? null : ({saldo:stokSaldo, riwayat:stokRiwayat}[S.stokView] || null);
+  if (!fill) app.replaceChildren(page);
   if (S.db) ensureMonthSub();
   if (S.stokErr){ body.append(el('div',{class:'notice n-bad'}, S.stokErr)); return; }
   if (!S.loaded.mut || !S.loaded.saldo){ body.append(el('div',{class:'panel empty',text:'Memuat catatan stok…'})); return; }
-  ({catat:stokCatat, saldo:stokSaldo, riwayat:stokRiwayat}[S.stokView] || stokCatat)(body);
+  if (fill){ fill(body); mount(app, page); return; }
+  stokCatat(body);
 }
 
 // ---- quick entry form
@@ -1738,7 +1767,7 @@ function stokSaldo(body){
   if (words.length) rows = rows.filter(r => words.every(w => norm(r.nama+' '+r.sku).includes(w)));
   if (S.stokF==='tipis') rows = rows.filter(r => r.saldo<=0 || (r.min && r.saldo<=r.min));
   rows.sort((a,b) => a.nama.localeCompare(b.nama));
-  const inp = el('input',{class:'search',id:'stQ',type:'search',placeholder:'Cari barang stok…',value:S.stokQ||'',oninput:e=>{ S.stokQ=e.target.value; render(); const n=$('#stQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length); }});
+  const inp = el('input',{class:'search',id:'stQ',type:'search',placeholder:'Cari barang stok…',value:S.stokQ||'',oninput:e=>{ S.stokQ=e.target.value; render(); const n=$('#stQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); } }});
   const seg = el('div',{class:'seg',role:'group'}, ...[['semua','Semua'],['tipis','Tipis & habis']].map(([v,l]) => el('button',{type:'button','aria-pressed':(S.stokF||'semua')===v?'true':'false',onclick:()=>{ S.stokF=v; render(); }}, l)));
   body.append(el('div',{class:'small muted'}, `${fmt(Object.keys(bal).length)} barang dicatat · ${fmt(nTipis)} tipis · ${fmt(nHabis)} habis. Stok tipis memakai batas minimum per barang (ketuk barang untuk mengatur).`),
     el('div',{class:'row'}, inp, seg));
@@ -1812,7 +1841,7 @@ function stokRiwayat(body){
   if (words.length) rows = rows.filter(m => words.every(w => norm(mutSummary(m)+' '+m.ref+' '+m.catatan+' '+m.oleh).includes(w)));
   const sel = (id, val, opts, set) => el('select',{id,'aria-label':id,onchange:e=>{ set(e.target.value); render(); }}, ...opts.map(([v,l])=>el('option',{value:v,selected:val===v},l)));
   body.append(el('div',{class:'row'},
-    el('input',{class:'search',id:'stRq',type:'search',placeholder:'Cari barang, no. pesanan, nama…',value:S.stokRq||'',oninput:e=>{ S.stokRq=e.target.value; render(); const n=$('#stRq'); n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}),
+    el('input',{class:'search',id:'stRq',type:'search',placeholder:'Cari barang, no. pesanan, nama…',value:S.stokRq||'',oninput:e=>{ S.stokRq=e.target.value; render(); const n=$('#stRq'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); } }}),
     sel('stRj', fj, [['','Semua jenis'],['keluar','Barang keluar'],['masuk','Barang masuk'],['opname','Hitung stok']], v=>S.stokRj=v),
     sel('stRs', fs, [['','Semua saluran'], ...[...ST_OUT, ...ST_IN.filter(x=>!ST_OUT.includes(x))].map(x=>[x,x])], v=>S.stokRs=v),
     el('input',{type:'month',id:'stRm',value:'20'+ym.slice(0,2)+'-'+ym.slice(2),'aria-label':'Bulan',onchange:e=>{ const v=e.target.value; if (v){ S.stokRm = v.slice(2,4)+v.slice(5,7); S.stokRd=''; render(); } }}),
@@ -1825,8 +1854,8 @@ function stokRiwayat(body){
 
 // ---------- CUSTOMERS
 function viewCustomers(app){
-  const left = el('div',{class:'stack',id:'custLeft'}), right = el('div',{id:'custRight'});
-  app.replaceChildren(el('div',{class:'grid2'}, left, right)); renderCustList(); renderCustDetail();
+  if (!app.querySelector('#custLeft')) app.replaceChildren(el('div',{class:'grid2'}, el('div',{class:'stack',id:'custLeft'}), el('div',{id:'custRight'})));
+  renderCustList(); renderCustDetail();
 }
 function renderCustList(){
   const left=$('#custLeft'); if(!left) return;
@@ -1840,8 +1869,8 @@ function renderCustList(){
   for (const c of rows.slice(0,150)) list.append(el('button',{class:'item','aria-selected':S.custSel===c.id?'true':'false',onclick:()=>{S.custSel=c.id; renderCustList(); renderCustDetail();}},
     el('div',{class:'t'},c.nama), el('div',{class:'small muted'}, lastBuy(c)?fmtDate(lastBuy(c)):''),
     el('div',{class:'s'}, [c.pt, c.hp].filter(Boolean).join(' · ') || '–'), el('div',{})));
-  const inp = el('input',{class:'search',id:'custQ',type:'search',placeholder:'Cari nama, perusahaan, HP, alamat…',value:S.custQ,oninput:e=>{S.custQ=e.target.value; renderCustList(); const n=$('#custQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
-  left.replaceChildren(el('div',{class:'spread'}, el('h2',{},'Pelanggan'), el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(null,'',c=>{S.custSel=c.id; renderCustList(); renderCustDetail();})},'Pelanggan baru')),
+  const inp = el('input',{class:'search',id:'custQ',type:'search',placeholder:'Cari nama, perusahaan, HP, alamat…',value:S.custQ,oninput:e=>{S.custQ=e.target.value; renderCustList(); const n=$('#custQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
+  mount(left, el('div',{class:'spread'}, el('h2',{},'Pelanggan'), el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(null,'',c=>{S.custSel=c.id; renderCustList(); renderCustDetail();})},'Pelanggan baru')),
     inp, el('div',{class:'small muted'}, `${fmt(rows.length)} pelanggan${rows.length>150?' · tampil 150 teratas, persempit pencarian':''}`), list);
 }
 function renderCustDetail(){
@@ -1920,9 +1949,9 @@ function viewPrices(app){
       el('td',{class:'num'}, p.ws > 0 ? el('div',{}, el('div',{style:'font-weight:600'}, fmt(p.ws)), el('div',{class:'small muted'}, fmt(p.wf))) : '–'),
       S.owner?el('td',{}, el('button',{class:'b ghost',type:'button',onclick:()=>productDialog(p)},'Ubah')):null));
   }
-  const inp = el('input',{class:'search',id:'priceQ',type:'search',placeholder:'Cari produk atau SKU…',value:S.priceQ,oninput:e=>{S.priceQ=e.target.value; viewPrices(app); const n=$('#priceQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
+  const inp = el('input',{class:'search',id:'priceQ',type:'search',placeholder:'Cari produk atau SKU…',value:S.priceQ,oninput:e=>{S.priceQ=e.target.value; viewPrices(app); const n=$('#priceQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
   const seg = el('div',{class:'seg',role:'group','aria-label':'Kelompok'}, ...[['all','Semua'],['A','A'],['B','B'],['C','C']].map(([v,l])=>el('button',{type:'button','aria-pressed':S.priceG===v?'true':'false',onclick:()=>{S.priceG=v; viewPrices(app);}},l)));
-  app.replaceChildren(el('div',{class:'stack'},
+  mount(app, el('div',{class:'stack'},
     el('div',{class:'spread'}, el('h2',{},'Daftar harga'), S.owner?el('button',{class:'b primary',type:'button',onclick:()=>productDialog(null)},'Tambah produk'):null),
     priceViewSeg(app),
     el('div',{class:'small muted'}, 'Harga per unit untuk penjualan WhatsApp/toko. Kolom tier adalah batas bawah sesuai jumlah unit per produk. ', `Lala/Wider boleh memberi sampai ${t[sm]?.nama||'Tier 3'}; di atas itu perlu izin pemilik. `, 'Kelompok A: High Mast, PJU Solar, High Bay · B: Sorot, PJU AC, lainnya · C: HPIT dan komponen.'),
@@ -1948,8 +1977,8 @@ function viewAliases(app){
       el('td',{class:'num'}, +a.plus ? '+' + fmt(a.plus) : '–'),
       S.owner ? el('td',{}, el('button',{class:'b ghost',type:'button',onclick:()=>aliasDialog(a)},'Ubah')) : null));
   }
-  const inp = el('input',{class:'search',id:'priceQ',type:'search',placeholder:'Cari nama jual atau barang asli…',value:S.priceQ,oninput:e=>{S.priceQ=e.target.value; viewAliases(app); const n=$('#priceQ'); n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
-  app.replaceChildren(el('div',{class:'stack'},
+  const inp = el('input',{class:'search',id:'priceQ',type:'search',placeholder:'Cari nama jual atau barang asli…',value:S.priceQ,oninput:e=>{S.priceQ=e.target.value; viewAliases(app); const n=$('#priceQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
+  mount(app, el('div',{class:'stack'},
     el('div',{class:'spread'}, el('h2',{},'Daftar harga'), S.owner?el('button',{class:'b primary',type:'button',onclick:()=>aliasDialog(null)},'Tambah nama jual'):null),
     priceViewSeg(app),
     el('div',{class:'small muted'}, 'Nama jual adalah nama barang yang tampil di penawaran, invoice dan surat jalan, misalnya merk LUXENDO. Satu nama jual bisa diisi beberapa barang asli dari supplier; saat membuat invoice dipilih barang asli mana yang dikirim, dan batas harga mengikuti modal barang itu. Nama barang asli tidak pernah tercetak di dokumen.'),
