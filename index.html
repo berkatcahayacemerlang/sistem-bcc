@@ -1417,7 +1417,7 @@ async function makePdf(kind){
     const fname = `${label}_${(dn.no||'draft').replace(/\//g,'-')}_${(c.nama||'').replace(/[^\w]+/g,'_').replace(/^_|_$/g,'').slice(0,30)}.pdf`;
     const dl = await claude.use('downloads');
     if (!dl){ toast('Unduhan tidak tersedia di tampilan ini.'); return; }
-    try{ await dl.save({filename:fname, data:new Blob([bytes], {type:'application/pdf'})}); toast('PDF diunduh.'); }
+    try{ const r = await dl.save({filename:fname, data:new Blob([bytes], {type:'application/pdf'})}); toast(r?.status==='shared' ? 'PDF dibagikan.' : 'PDF diunduh.'); }
     catch(e){ if (e?.code!=='declined') toast(e?.code==='rate_limited' ? 'Tunggu sebentar lalu coba lagi.' : 'PDF tidak bisa diunduh di sini.'); }
   }catch(e){ console.error(e); toast('Gagal membuat PDF. Coba lagi.'); }
   finally{ pdfBusy = false; }
@@ -2248,7 +2248,7 @@ function updatePanel(){
         if (UPD.bk){
           const out = await BCC.exportAll(t => setProg('Cadangan: ' + t));
           const dl = await claude.use('downloads');
-          await dl.save({filename:`sistem-bcc-cadangan-sebelum-${u.id}.json`, data:new Blob([JSON.stringify(out)], {type:'application/json'})});
+          await dl.save({filename:`sistem-bcc-cadangan-sebelum-${u.id}.json`, data:new Blob([JSON.stringify(out)], {type:'application/json'}), share:false});
         }
         setProg('Menerapkan update…');
         const res = await BCC.updates.apply(u);
@@ -2293,7 +2293,7 @@ function backupPanel(){
     try{
       const out = await BCC.exportAll(t => prog.textContent = t);
       const dl = await claude.use('downloads');
-      await dl.save({filename:`sistem-bcc-cadangan-${new Date().toLocaleDateString('sv')}.json`, data:new Blob([JSON.stringify(out)], {type:'application/json'})});
+      await dl.save({filename:`sistem-bcc-cadangan-${new Date().toLocaleDateString('sv')}.json`, data:new Blob([JSON.stringify(out)], {type:'application/json'}), share:false});
       prog.textContent = `Cadangan dibuat: ${fmt(Object.keys(out.docs).length)} dokumen dan ${fmt(Object.keys(out.imgs).length)} foto.`;
     }catch(e){ console.error(e); prog.textContent = 'Gagal membuat cadangan.'; }
     finally{ btn.disabled = false; }

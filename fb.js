@@ -185,6 +185,35 @@ async function importAll(data, prog = () => {}) {
   return ops.length;
 }
 
+// ---------- files: share sheet on phones, download elsewhere
+const canShareFile = f => { try { return matchMedia('(pointer: coarse)').matches && !!navigator.canShare?.({ files: [f] }); } catch { return false; } };
+function saveFile(blob, filename) {
+  const url = URL.createObjectURL(blob), a = h('a', { href: url, download: filename });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+const declined = () => Object.assign(new Error('declined'), { code: 'declined' });
+// The share sheet only opens right after a tap. Making a PDF with pictures can take longer than the phone allows,
+// so then we show the file with a Bagikan button: one more tap and the share sheet opens.
+function shareSheet(file, blob, filename) {
+  return new Promise((resolve, reject) => {
+    const dlg = document.getElementById('dlg') || document.body.appendChild(h('dialog', { id: 'dlg' }));
+    const msg = h('p', { class: 'small', style: 'margin:0;word-break:break-all' }, filename);
+    const onCancel = () => done(null, declined());
+    const done = (v, err) => { dlg.removeEventListener('cancel', onCancel); if (dlg.open) dlg.close(); err ? reject(err) : resolve(v); };
+    dlg.replaceChildren(h('div', { class: 'stack' }, h('h3', {}, 'PDF siap'), msg,
+      h('div', { class: 'row', style: 'justify-content:flex-end;flex-wrap:wrap' },
+        h('button', { class: 'b', type: 'button', onclick: () => done(null, declined()) }, 'Tutup'),
+        h('button', { class: 'b', type: 'button', onclick: () => { saveFile(blob, filename); done({ status: 'saved' }); } }, 'Unduh'),
+        h('button', { class: 'b primary', type: 'button', id: 'share-go', onclick: async () => {
+          try { await navigator.share({ files: [file] }); done({ status: 'shared' }); }
+          catch (e) { if (e?.name !== 'AbortError') { console.warn(e); msg.textContent = 'Tidak bisa membagikan dari sini. Pakai Unduh, lalu kirim dari aplikasi File.'; } }
+        } }, 'Bagikan'))));
+    dlg.addEventListener('cancel', onCancel);
+    if (dlg.open) dlg.close();
+    dlg.showModal();
+  });
+}
+
 // ---------- data updates from a file (owner). Every update keeps what it replaced, so it can be undone.
 // File: {format:'sistem-bcc-update', id, judul, ops:[{doc:'catalog/b0', items:{SKU:{field:value|null}|null}}, {doc:'settings/pricing', merge:{...}}]}
 // items: change fields of products that exist (null field = remove it), null product = remove it, a product with a name (n) = add it.
@@ -469,10 +498,15 @@ function start(u, role) {
   window.BCC = { imgUrl, imgBytes, imgDataUrl: id => imgCache.get(id) || loadImg(id), email, role, staff, updates, exportAll, importAll, signOut: () => A.signOut(auth) };
   const user = { me: async () => ({ id: u.uid, isOwner: role === 'owner', name: email }), can: async () => true, id: async () => u.uid };
   const assets = { async upload(blob) { const id = rid(); const d = await shrink(blob); await F.setDoc(F.doc(fs, 'imgs', id), { d, at: new Date().toISOString(), by: u.uid }); imgCache.set(id, d); return { id }; } };
-  const downloads = { async save({ filename, data }) {
-    const blob = data instanceof Blob ? data : new Blob([data]); const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-    return { status: 'saved' };
+  // On a phone, files go to the share sheet (WhatsApp etc.) like they did inside Claude; on a computer they download.
+  const downloads = { async save({ filename, data, share = true }) {
+    const blob = data instanceof Blob ? data : new Blob([data]);
+    const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+    if (share && canShareFile(file)) {
+      try { await navigator.share({ files: [file] }); return { status: 'shared' }; }
+      catch (e) { if (e?.name === 'AbortError') throw declined(); return shareSheet(file, blob, filename); }
+    }
+    saveFile(blob, filename); return { status: 'saved' };
   } };
   window.__bccSetReady({ db, user, assets, downloads });
   const who = document.getElementById('who');
