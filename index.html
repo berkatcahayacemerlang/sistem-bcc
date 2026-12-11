@@ -497,8 +497,11 @@ function lineCheck(line, f=1, doc=null){
   if (harga < floorStaff - 0.5) return {level:'izin', ti, floorTier, floorStaff, normal, eff:harga};
   return {level:'ok', ti, floorTier, floorStaff, normal, eff:harga};
 }
+// Owner approval for staff prices (izin). Turned off Dec 2026 at the owner's request; the owner can turn it back on
+// in Pengaturan. Off: nothing waits for approval, the price floors are only shown as a guide.
+function izinOn(){ return S.pub?.izinStaf === true; }
 function discFactor(inv){ const t=totals(inv); return t.sub>0 ? Math.max(0, (t.sub - t.diskon)/t.sub) : 1; }
-function invNeedsApproval(inv){ const f=discFactor(inv); return (inv.items||[]).some(l => lineCheck(l, f, inv).level!=='ok'); }
+function invNeedsApproval(inv){ if (!izinOn()) return false; const f=discFactor(inv); return (inv.items||[]).some(l => lineCheck(l, f, inv).level!=='ok'); }
 function approvalKey(inv){ return hash((inv.items||[]).map(l => `${l.sku||l.nama}|${l.qty}|${l.harga}`).join(';') + `|d${inv.diskon||0}${inv.diskonTipe||''}` + (inv.leadMP ? `|mp${inv.vPct||0}/${inv.vMax||0}` : '')); }
 function isApproved(inv){ const a=S.appr[inv.id]; return !!a && a.key===approvalKey(inv); }
 function totals(inv){
@@ -593,7 +596,7 @@ function renderInvoiceRight(){
         el('li',{},'Klik "Invoice baru", pilih pelanggan (atau tambah pelanggan baru).'),
         el('li',{},'Tambah barang dan isi jumlah unit. Harga awal otomatis harga normal; batas harga mengikuti tier jumlah unit.'),
         el('li',{},'Simpan sebagai penawaran (draft) lalu unduh PDF penawaran, atau Finalkan untuk invoice.'),
-        el('li',{},'Harga di bawah batas tanpa izin otomatis dikirim ke pemilik untuk disetujui.'),
+        el('li',{}, izinOn() ? 'Harga di bawah batas tanpa izin otomatis dikirim ke pemilik untuk disetujui.' : 'Batas harga di setiap barang adalah patokan. Izin pemilik sedang dimatikan, jadi harga di bawah batas tetap bisa difinalkan.'),
         el('li',{},'Customer dari Tokopedia/Shopee yang beli sedikit: centang "Lead dari marketplace" supaya harga awal dan batasnya mengikuti harga WA lead marketplace.')),
       el('div',{class:'notice n-info small'}, `Tier saat ini: `, tiers().map((t,i)=>`${t.nama} ${tierLabel(i)}`).join(' · '))));
     return;
@@ -680,6 +683,10 @@ function updateApprovalBox(){
   box.replaceChildren();
   if (S.owner) { if (nIzin+nBawah+nManual) box.append(el('div',{class:'notice n-info small'},'Anda pemilik: invoice ini tidak perlu izin.')); return; }
   if (!(nIzin+nBawah+nManual)) return;
+  if (!izinOn()){
+    const p0=[]; if(nIzin+nBawah) p0.push(`${nIzin+nBawah} barang di bawah batas harga`); if(nManual) p0.push(`${nManual} barang di luar daftar harga`);
+    box.append(el('div',{class:'notice n-info small'}, p0.join(', ') + '. Izin pemilik sedang dimatikan, jadi invoice tetap bisa difinalkan dan dibuat PDF-nya.')); return;
+  }
   if (d.id && isApproved(d)) { box.append(el('div',{class:'notice n-info small'},'Harga sudah disetujui pemilik. Kalau barang, jumlah, atau harga diubah, perlu izin lagi.')); return; }
   const parts=[]; if(nIzin) parts.push(`${nIzin} barang di bawah batas tanpa izin`); if(nBawah) parts.push(`${nBawah} barang di bawah batas tier`); if(nManual) parts.push(`${nManual} barang di luar daftar harga`);
   box.append(el('div',{class:'notice n-warn small'}, parts.join(', ') + '. Saat difinalkan, invoice dikirim ke pemilik untuk disetujui. PDF bisa diunduh setelah disetujui.'));
@@ -755,7 +762,7 @@ function leadMPBox(d, locked){
       el('input',{type:'checkbox',id:'f-leadmp',checked:!!d.leadMP,disabled:locked,onchange:e=>{ const on = e.target.checked; if (on){ d.leadMP = true; applyLeadMP(d, true); } else { applyLeadMP(d, false); d.leadMP = false; delete d.vPct; delete d.vMax; } after(); }}),
       'Lead dari marketplace (customer datang dari Tokopedia/Shopee)')];
     if (d.leadMP) kids.push(
-      el('div',{}, `Untuk 1–${W.maxQty} pcs harga awal = harga marketplace −${+(W.diskon*100).toFixed(1)}%, dengan batas bawah pendapatan bersih marketplace atau margin ${+(W.lantai*100).toFixed(1)}%. Di bawah batas perlu izin pemilik. Isi voucher yang dilihat customer di marketplace kalau ada.`),
+      el('div',{}, `Untuk 1–${W.maxQty} pcs harga awal = harga marketplace −${+(W.diskon*100).toFixed(1)}%, dengan batas bawah pendapatan bersih marketplace atau margin ${+(W.lantai*100).toFixed(1)}%. ${izinOn() ? 'Di bawah batas perlu izin pemilik.' : 'Batas bawah ini patokan.'} Isi voucher yang dilihat customer di marketplace kalau ada.`),
       el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'},
         el('label',{class:'f',style:'max-width:150px'},'Voucher MP (%)', el('input',{id:'f-vpct',type:'number',min:0,max:90,step:1,value:+((d.vPct||0)*100).toFixed(1),disabled:locked,onchange:e=>{ d.vPct = Math.max(0, Math.min(0.9, (+e.target.value||0)/100)); applyLeadMP(d, true); after(); }})),
         el('label',{class:'f',style:'max-width:180px'},'Maks voucher (Rp)', el('input',{id:'f-vmax',type:'number',min:0,step:1000,value:d.vMax||'',placeholder:'tanpa batas',disabled:locked,onchange:e=>{ d.vMax = +e.target.value||0; applyLeadMP(d, true); after(); }}))));
@@ -767,8 +774,8 @@ function linesEditor(d, locked){
   const box = el('div',{class:'stack',style:'gap:8px'});
   let drawing = false;
   const draw = () => { if (drawing) return; drawing = true; try { drawInner(); } finally { drawing = false; } };
-  const pillFor = chk => chk.level==='ok' ? el('span',{class:'pill p-ok'},'OK') : chk.level==='izin' ? el('span',{class:'pill p-izin'},'Perlu izin') : chk.level==='bawah' ? el('span',{class:'pill p-bawah'},'Di bawah tier') : el('span',{class:'pill p-manual'},'Di luar daftar');
-  const hintFor = (chk, p, f) => (p && chk.wa) ? waHint(chk, f) : p ? `${tiers()[chk.ti]?.nama||''} (${tierLabel(chk.ti)}) · normal ${rp(chk.normal)} · batas tanpa izin ${rp(chk.floorStaff)}` + (chk.floorTier<chk.floorStaff?` · batas tier ${rp(chk.floorTier)}`:'') + (f<1?` · setelah diskon ${rp(chk.eff)}`:'') : 'Barang di luar daftar harga, perlu izin pemilik.';
+  const pillFor = chk => chk.level==='ok' ? el('span',{class:'pill p-ok'},'OK') : chk.level==='izin' ? el('span',{class:'pill p-izin'}, izinOn() ? 'Perlu izin' : 'Di bawah batas') : chk.level==='bawah' ? el('span',{class:'pill p-bawah'},'Di bawah tier') : el('span',{class:'pill p-manual'},'Di luar daftar');
+  const hintFor = (chk, p, f) => (p && chk.wa) ? waHint(chk, f) : p ? `${tiers()[chk.ti]?.nama||''} (${tierLabel(chk.ti)}) · normal ${rp(chk.normal)} · ${izinOn() ? 'batas tanpa izin' : 'batas staf'} ${rp(chk.floorStaff)}` + (chk.floorTier<chk.floorStaff?` · batas tier ${rp(chk.floorTier)}`:'') + (f<1?` · setelah diskon ${rp(chk.eff)}`:'') : (izinOn() ? 'Barang di luar daftar harga, perlu izin pemilik.' : 'Barang di luar daftar harga.');
   let refs = [];
   // after qty/price/discount changes: refresh status, hint, line total and totals without touching the inputs
   const refreshStatus = () => {
@@ -897,7 +904,7 @@ function chooseDialog(title, text, options){
 function manualItemDialog(d, after){
   const dlg=$('#dlg'); const n=el('input',{id:'m-n',placeholder:'Nama barang / jasa'}); const q=el('input',{id:'m-q',type:'number',min:1,value:1}); const h=el('input',{id:'m-h',type:'number',min:0,step:1000,value:0});
   dlg.replaceChildren(el('form',{class:'stack',onsubmit:e=>{e.preventDefault(); if(!n.value.trim()) return; d.items.push({sku:'', nama:n.value.trim(), qty:Math.max(1,parseInt(q.value)||1), harga:+h.value||0}); dlg.close(); after();}},
-    el('h3',{},'Barang di luar daftar harga'), el('p',{class:'small muted',style:'margin:0'},'Contoh: jasa pasang, kabel, tiang. Barang ini perlu izin pemilik.'),
+    el('h3',{},'Barang di luar daftar harga'), el('p',{class:'small muted',style:'margin:0'},'Contoh: jasa pasang, kabel, tiang.' + (izinOn() ? ' Barang ini perlu izin pemilik.' : '')),
     el('label',{class:'f'},'Nama',n), el('div',{class:'fields'}, el('label',{class:'f'},'Qty',q), el('label',{class:'f'},'Harga satuan (Rp)',h)),
     el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Tambah'))));
   dlg.showModal(); n.focus();
@@ -1931,7 +1938,7 @@ function viewPrices(app){
   rows.sort((a,b)=> a.g.localeCompare(b.g) || a.k.localeCompare(b.k) || (b.q||0)-(a.q||0));
   const t = tiers(), sm = S.pub.staffMaxTier ?? 2;
   const head = el('tr',{}, el('th',{},'Produk'), S.owner?el('th',{class:'num'},'Modal'):null, el('th',{class:'num'},'Normal'),
-    ...t.map((r,i)=>el('th',{class:'num'}, el('div',{class:'tierhead'}, r.nama, el('small',{}, tierLabel(i) + (i>sm?' · izin':''))))),
+    ...t.map((r,i)=>el('th',{class:'num'}, el('div',{class:'tierhead'}, r.nama, el('small',{}, tierLabel(i) + (i>sm && izinOn()?' · izin':''))))),
     el('th',{class:'num'},'Min Tokopedia'), el('th',{class:'num'},'Min Shopee'), el('th',{class:'num'},'Harga MP'),
     el('th',{class:'num'}, el('div',{class:'tierhead'}, 'WA lead MP', el('small',{}, 'saran · batas'))), S.owner?el('th',{}):null);
   const W = waSet();
@@ -1954,7 +1961,7 @@ function viewPrices(app){
   mount(app, el('div',{class:'stack'},
     el('div',{class:'spread'}, el('h2',{},'Daftar harga'), S.owner?el('button',{class:'b primary',type:'button',onclick:()=>productDialog(null)},'Tambah produk'):null),
     priceViewSeg(app),
-    el('div',{class:'small muted'}, 'Harga per unit untuk penjualan WhatsApp/toko. Kolom tier adalah batas bawah sesuai jumlah unit per produk. ', `Lala/Wider boleh memberi sampai ${t[sm]?.nama||'Tier 3'}; di atas itu perlu izin pemilik. `, 'Kelompok A: High Mast, PJU Solar, High Bay · B: Sorot, PJU AC, lainnya · C: HPIT dan komponen.'),
+    el('div',{class:'small muted'}, 'Harga per unit untuk penjualan WhatsApp/toko. Kolom tier adalah batas bawah sesuai jumlah unit per produk. ', izinOn() ? `Lala/Wider boleh memberi sampai ${t[sm]?.nama||'Tier 3'}; di atas itu perlu izin pemilik. ` : 'Izin pemilik sedang dimatikan: kolom tier jadi patokan, staf bisa memberi harga di bawahnya tanpa izin. ', 'Kelompok A: High Mast, PJU Solar, High Bay · B: Sorot, PJU AC, lainnya · C: HPIT dan komponen.'),
     el('div',{class:'row'}, inp, seg),
     el('div',{class:'small muted'}, `${fmt(rows.length)} produk${rows.length>300?' · tampil 300, persempit pencarian':''}`),
     el('div',{class:'tablewrap'}, el('table',{}, el('thead',{},head), tb))));
@@ -2142,8 +2149,8 @@ function viewSettings(app){
       if (badRek){ toast('Lengkapi bank, atas nama, dan nomor setiap rekening, atau hapus barisnya.'); return; }
       toko.rekList = toko.rekList.map(r => ({id:r.id||rid('r'), bank:r.bank.trim(), nama:r.nama.trim(), no:r.no.trim(), def:!!r.def}));
       pub.toko = toko; pub.syarat = {catHarga:(sy.catHarga||'').trim(), termin:(sy.termin||'').trim(), garansi:(sy.garansi||'').trim(), berlakuHari:+sy.berlakuHari||7};
-      try{ await S.db.doc('settings/public').set({...pub, waMP: S.pub?.waMP ?? pub.waMP}); toast('Pengaturan disimpan.'); }catch(e){ console.error(e); toast('Gagal menyimpan.'); } }},'Simpan pengaturan toko');
-  const wrap = el('div',{class:'stack'}, el('h2',{},'Pengaturan'), store, rekBox, syBox, tierBox, el('div',{class:'row'},saveStore));
+      try{ await S.db.doc('settings/public').set({...pub, waMP: S.pub?.waMP ?? pub.waMP, izinStaf: S.pub?.izinStaf ?? pub.izinStaf}); toast('Pengaturan disimpan.'); }catch(e){ console.error(e); toast('Gagal menyimpan.'); } }},'Simpan pengaturan toko');
+  const wrap = el('div',{class:'stack'}, el('h2',{},'Pengaturan'), store, rekBox, syBox, tierBox, el('div',{class:'row'},saveStore), izinPanel());
   if (P){
     const labels = ['Normal', ...pub.tiers.map(r=>r.nama)];
     const mt = el('tbody');
@@ -2201,6 +2208,31 @@ function staffPanel(){
   return el('div',{class:'panel stack'}, el('h3',{},'Staf / admin toko (khusus pemilik)'),
     el('div',{class:'small muted'},'Email di daftar ini bisa masuk untuk membuat penawaran, invoice, dan mencatat stok. Staf tidak bisa melihat modal dan margin. Minta admin daftar dulu di halaman masuk (lalu verifikasi email), kemudian tambahkan emailnya di sini.'),
     list, el('div',{class:'row',style:'flex-wrap:wrap'}, em, nm, add));
+}
+// ---------- owner approval for staff prices: switch + the rules that apply when it is on
+function izinPanel(){
+  const t = tiers(), sm = S.pub.staffMaxTier ?? 2, smName = t[sm]?.nama || 'Tier 3', on = izinOn();
+  const W = waSet();
+  const cb = el('input',{type:'checkbox',id:'s-izin',checked:on,onchange:async e=>{
+    const v = e.target.checked; e.target.disabled = true;
+    try{ await S.db.doc('settings/public').update({izinStaf: v}); toast(v ? 'Izin pemilik dinyalakan lagi.' : 'Izin pemilik dimatikan.'); }
+    catch(err){ console.error(err); e.target.checked = !v; toast('Gagal menyimpan.'); }
+    finally{ e.target.disabled = false; }
+  }});
+  return el('div',{class:'panel stack'}, el('h3',{},'Izin pemilik untuk harga staf'),
+    el('label',{class:'small',style:'display:flex;gap:8px;align-items:center;font-weight:600'}, cb, 'Staf perlu izin pemilik untuk harga di bawah batas'),
+    el('div',{class:'notice small ' + (on ? 'n-info' : 'n-warn')}, on
+      ? 'Sekarang: NYALA. Invoice staf yang melanggar aturan di bawah menunggu izin di tab Izin.'
+      : 'Sekarang: MATI. Staf bisa memfinalkan invoice dan membuat PDF dengan harga berapa pun. Batas harga tetap tampil sebagai patokan.'),
+    el('div',{class:'small muted'},'Aturan yang berlaku saat izin dinyalakan:'),
+    el('ol',{class:'small',style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px'},
+      el('li',{},'Harga per barang di bawah harga tier untuk jumlah unitnya perlu izin.'),
+      el('li',{}, `Staf boleh memberi sampai harga ${smName} (${tierLabel(sm)}). Untuk jumlah lebih banyak, harga tier di atasnya tetap perlu izin. Batas ini diatur di "Staf boleh memberi harga sampai" di atas.`),
+      el('li',{},'Diskon invoice ikut dihitung: harga per barang setelah diskon yang dibandingkan dengan batas.'),
+      el('li',{}, `Lead dari marketplace (1–${W.maxQty} pcs): harga di bawah batas bawah WA perlu izin.`),
+      el('li',{},'Barang di luar daftar harga (jasa pasang, kabel, tiang, dll.) selalu perlu izin.'),
+      el('li',{},'Selama menunggu izin, PDF dan teks WhatsApp tidak bisa dibuat. Setelah disetujui, kalau barang, jumlah, harga, diskon atau voucher diubah, perlu izin lagi. Invoice yang sudah final lalu diubah ke bawah batas juga kembali menunggu izin.'),
+      el('li',{},'Pemilik tidak pernah perlu izin.')));
 }
 // ---------- data updates sent by Claude as a file (owner): look first, apply, undo any time
 const UPD_FIELD = {n:'Nama', k:'Kategori', g:'Kelompok', q:'Satuan', h:'Harga tier', tp:'Min Tokopedia', sp:'Min Shopee', mp:'Harga MP', wf:'Batas WA', ws:'Saran WA', img:'Foto', imgs:'Foto'};
