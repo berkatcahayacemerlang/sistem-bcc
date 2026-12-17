@@ -236,7 +236,7 @@ function checkUpdate(u) {
   if (!/^[A-Za-z0-9_-]{3,80}$/.test(String(u.id || ''))) throw new Error('Kode update di file tidak valid.');
   const seen = new Set();
   for (const op of u.ops) {
-    if (!/^(catalog\/b\d+|catalog\/alias|costs\/all|settings\/(public|pricing)|stok\/(saldo|pengaturan))$/.test(String(op?.doc))) throw new Error('Update ini menyentuh data yang tidak dikenal: ' + op?.doc);
+    if (!/^(catalog\/b\d+|catalog\/alias|costs\/all|settings\/(public|pricing)|stok\/(saldo|pengaturan)|customers\/b\d+)$/.test(String(op?.doc))) throw new Error('Update ini menyentuh data yang tidak dikenal: ' + op?.doc);
     if (seen.has(op.doc)) throw new Error('Data ' + op.doc + ' muncul dua kali di file update.'); seen.add(op.doc);
     if (op.items != null && !isPlain(op.items)) throw new Error('Format items salah di ' + op.doc);
     if (op.merge != null && !isPlain(op.merge)) throw new Error('Format merge salah di ' + op.doc);
