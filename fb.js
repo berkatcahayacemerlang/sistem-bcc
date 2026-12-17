@@ -162,6 +162,29 @@ function nestedArrayPaths(v, p = '', out = []) {
   else if (isPlain(v)) for (const [k, x] of Object.entries(v)) nestedArrayPaths(x, p ? p + '.' + k : k, out);
   return out;
 }
+// ---------- start fresh (owner): remove every quote/invoice, approval and customer. Products, prices, stock, settings and staff stay.
+async function wipeData(prog = () => {}) {
+  if ((auth.currentUser?.email || '').toLowerCase() !== OWNER) throw new Error('Hanya pemilik yang bisa melakukan ini.');
+  let inv = 0, cust = 0;
+  for (const c of ['invoices', 'approvals']) {
+    const q = await F.getDocs(F.collection(fs, c));
+    for (let i = 0; i < q.docs.length; i += 400) {
+      const batch = F.writeBatch(fs);
+      for (const d of q.docs.slice(i, i + 400)) batch.delete(d.ref);
+      await batch.commit();
+      if (c === 'invoices') prog(`Menghapus penawaran & invoice… ${Math.min(q.docs.length, i + 400)}/${q.docs.length}`);
+    }
+    if (c === 'invoices') inv = q.docs.length;
+  }
+  prog('Menghapus pelanggan…');
+  const batch = F.writeBatch(fs);
+  for (let i = 0; i < 16; i++) {
+    const ref = F.doc(fs, 'customers', 'b' + i), s = await F.getDoc(ref);
+    if (s.exists()) { cust += Object.keys(s.data().items || {}).length; batch.set(ref, { items: {} }); }
+  }
+  await batch.commit();
+  return { inv, cust };
+}
 async function importAll(data, prog = () => {}) {
   if (!data || data.format !== 'sistem-bcc-export' || !data.docs) throw new Error('File ini bukan file ekspor Sistem BCC.');
   const bad = Object.entries(data.docs).flatMap(([p, d]) => nestedArrayPaths(d).map(x => p + ' → ' + x));
@@ -495,7 +518,7 @@ function start(u, role) {
   if (started) return; started = true;
   $g()?.remove();
   const email = (u.email || '').toLowerCase();
-  window.BCC = { imgUrl, imgBytes, imgDataUrl: id => imgCache.get(id) || loadImg(id), email, role, staff, updates, exportAll, importAll, signOut: () => A.signOut(auth) };
+  window.BCC = { imgUrl, imgBytes, imgDataUrl: id => imgCache.get(id) || loadImg(id), email, role, staff, updates, exportAll, importAll, wipe: wipeData, signOut: () => A.signOut(auth) };
   const user = { me: async () => ({ id: u.uid, isOwner: role === 'owner', name: email }), can: async () => true, id: async () => u.uid };
   const assets = { async upload(blob) { const id = rid(); const d = await shrink(blob); await F.setDoc(F.doc(fs, 'imgs', id), { d, at: new Date().toISOString(), by: u.uid }); imgCache.set(id, d); return { id }; } };
   // On a phone, files go to the share sheet (WhatsApp etc.) like they did inside Claude; on a computer they download.

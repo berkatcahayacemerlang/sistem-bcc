@@ -2264,7 +2264,7 @@ function viewSettings(app){
           for (const g of ['A','B','C']){ const a=P.groups[g]; if (a.some(x=>!(x>0&&x<0.9))){ toast('Margin harus antara 0 dan 90%.'); return; } for (let i=1;i<a.length;i++) if (a[i]>a[i-1]){ toast(`Kelompok ${g}: margin tier tidak boleh lebih tinggi dari tier sebelumnya.`); return; } }
           try{ await S.db.doc('settings/pricing').set(P); S.pricing=P; prog.textContent='Menghitung ulang harga…'; await recomputeAll(prog); }catch(e){ console.error(e); toast('Gagal menyimpan margin.'); } }},'Simpan margin & hitung ulang semua harga'), prog)));
   }
-  if (S.owner) wrap.append(masterSkuPanel(), updatePanel(), staffPanel(), backupPanel());
+  if (S.owner) wrap.append(masterSkuPanel(), updatePanel(), staffPanel(), backupPanel(), resetPanel());
   app.replaceChildren(wrap);
 }
 function staffPanel(){
@@ -2522,6 +2522,47 @@ function backupPanel(){
   return el('div',{class:'panel stack'}, el('h3',{},'Cadangan data (khusus pemilik)'),
     el('div',{class:'small muted'},'Unduh satu file berisi semua data dan foto. Simpan di tempat aman karena berisi modal. File ini bisa dipakai untuk mengembalikan data kalau ada yang salah.'),
     el('div',{class:'row'}, btn), prog);
+}
+// ---------- start fresh (owner): backup first, then remove all quotes/invoices and customers
+// the settings page is rebuilt whenever data changes, so progress and the result live here
+const RS = {busy:false, msg:''};
+function resetPanel(){
+  const inp = el('input',{type:'text',id:'rs-konfirm',placeholder:'ketik HAPUS',autocomplete:'off',style:'max-width:180px',disabled:RS.busy});
+  const prog = el('div',{class:'small',id:'rs-prog',style:'white-space:pre-line'}, RS.msg);
+  const say = t => { RS.msg = t; const e = document.getElementById('rs-prog'); if (e) e.textContent = t; };
+  const btn = el('button',{class:'b danger',type:'button',disabled:RS.busy},'Mulai data baru');
+  btn.onclick = () => {
+    if (RS.busy) return;
+    if (inp.value.trim().toUpperCase() !== 'HAPUS'){ toast('Ketik HAPUS dulu di kotak sebelah tombol.'); inp.focus(); return; }
+    confirmBox('Hapus semua penawaran, invoice, dan pelanggan?', `Semua penawaran/invoice dan ${fmt(Object.keys(S.cust).length)} pelanggan akan dihapus. Cadangan semua data diunduh dulu; kalau cadangan gagal, tidak ada yang dihapus.`, 'Hapus semuanya', async () => {
+      RS.busy = true; btn.disabled = true; inp.disabled = true;
+      const file = `sistem-bcc-cadangan-sebelum-data-baru-${new Date().toLocaleDateString('sv')}.json`;
+      let backedUp = false;
+      try{
+        const out = await BCC.exportAll(t => say('Membuat cadangan: ' + t));
+        const dl = await claude.use('downloads');
+        await dl.save({filename:file, data:new Blob([JSON.stringify(out)], {type:'application/json'}), share:false});
+        backedUp = true;
+        const res = await BCC.wipe(t => say(t));
+        if (S.draft){ S.draft = null; S.invSel = null; }
+        say(`Selesai: ${fmt(res.inv)} penawaran/invoice dan ${fmt(res.cust)} pelanggan dihapus.\nCadangan: ${file}. Minta staf memuat ulang halaman Sistem BCC.`);
+        toast('Data baru siap dipakai.');
+      }catch(e){
+        console.error(e);
+        say(backedUp ? `Proses berhenti di tengah (${e?.message || 'gagal'}). Sebagian data mungkin sudah terhapus. Cadangan sudah tersimpan (${file}). Muat ulang halaman lalu jalankan lagi.`
+          : `Cadangan gagal dibuat, jadi tidak ada yang dihapus. ${e?.message || ''}`);
+      }finally{
+        RS.busy = false;
+        for (const x of [document.getElementById('rs-konfirm'), ...document.querySelectorAll('#rs-btn')]) if (x) x.disabled = false;
+        const k = document.getElementById('rs-konfirm'); if (k) k.value = '';
+      }
+    });
+  };
+  btn.id = 'rs-btn';
+  return el('div',{class:'panel stack'}, el('h3',{},'Mulai data baru (khusus pemilik)'),
+    el('div',{class:'small muted'},'Menghapus SEMUA penawaran, invoice, catatan izin, dan pelanggan, supaya sistem mulai kosong (misalnya awal tahun). Yang tetap ada: produk, modal dan harga, nama jual, foto, stok dan catatan stok, pengaturan toko, dan akun staf. Nomor invoice tetap mulai dari 0001 setiap bulan.'),
+    el('div',{class:'notice n-warn small'},'Tidak bisa dibatalkan dari dalam sistem. Cadangan semua data diunduh otomatis dulu; simpan file itu, karena hanya file itu yang bisa mengembalikan data. Jalankan saat tidak ada staf yang sedang membuat penawaran atau invoice.'),
+    el('div',{class:'row',style:'flex-wrap:wrap'}, inp, btn), prog);
 }
 async function recomputeAll(prog){
   let n=0;
