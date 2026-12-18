@@ -276,7 +276,7 @@ const STATUS = {draft:'Draft', izin:'Menunggu izin', final:'Terkirim', dp:'DP', 
 // lead source: where a customer FIRST came from. Stored once on the customer; repeat orders keep it.
 // Codes match the LEAD/SUMBER column of the sales sheet.
 const SUMBER = [['WEBSITE','Website (bukan dari iklan / tidak tahu)'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
-  ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sebelum 2026)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
+  ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sudah pernah beli sebelumnya)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
 // no longer offered, kept only so a customer saved with one of these still shows a readable name
 const SUMBER_LAMA = [['TIKTOK','TikTok'],['INSTAGRAM','Instagram']];
 const sumberLabel = k => (SUMBER.find(x => x[0] === k) || SUMBER_LAMA.find(x => x[0] === k) || [k, k])[1];
@@ -447,7 +447,7 @@ function refresh(kind){
 // ---------- tabs
 function pendingCount(){ return S.inv.filter(i => i.status==='izin').length; }
 function renderTabs(){
-  const tabs = [['invoice','Invoice'],['chat','Chat masuk'],['stok','Stok'],['pelanggan','Pelanggan'],['harga','Daftar Harga']];
+  const tabs = [['invoice','Invoice'],['chat','Chat masuk'],['stok','Stok'],['pelanggan','Pelanggan'],['harga','Daftar Harga'],['sop','SOP']];
   if (S.owner){ tabs.push(['sumber','Sumber lead']); tabs.push(['izin','Izin']); tabs.push(['pengaturan','Pengaturan']); }
   const nav = $('#tabs'); nav.replaceChildren();
   for (const [k,label] of tabs){
@@ -469,7 +469,7 @@ function render(){
       el('p',{class:'small muted',style:'margin:0'},'Hubungi pemilik toko untuk akses.')));
     return;
   }
-  ({invoice:viewInvoice, chat:viewChat, stok:viewStock, pelanggan:viewCustomers, harga:viewPrices, sumber:S.owner?viewSumber:viewInvoice, izin:viewApprovals, pengaturan:viewSettings}[S.tab]||viewInvoice)(app);
+  ({invoice:viewInvoice, chat:viewChat, sop:viewSop, stok:viewStock, pelanggan:viewCustomers, harga:viewPrices, sumber:S.owner?viewSumber:viewInvoice, izin:viewApprovals, pengaturan:viewSettings}[S.tab]||viewInvoice)(app);
 }
 
 // ---------- pricing logic
@@ -508,6 +508,10 @@ function totals(inv){
 
 // ---------- invoice numbering (lease on a counter doc so two staff never get the same number)
 const docNo = i => i.no || i.noSph || '';
+// a quote keeps its own date; once finalized the invoice has its own date (the day it was finalized, editable)
+const invDate = i => i.tglFinal || i.tanggal;
+const isInvoiced = i => ['final','dp','lunas'].includes(i.status) || (i.status === 'batal' && !!i.no);
+const docDate = i => isInvoiced(i) ? invDate(i) : i.tanggal;
 async function nextSphNo(){ return nextNo('meta/sphCounter', 'SPH/' + (S.pub.prefix||'BCC')); }
 async function nextInvoiceNo(){ return nextNo('meta/invoiceCounter', S.pub.prefix||'BCC'); }
 async function nextNo(counter, prefix){
@@ -552,7 +556,7 @@ function renderInvoiceList(){
     list.append(el('button',{class:'item',role:'option','aria-selected':S.invSel===i.id?'true':'false',onclick:()=>openInvoice(i.id)},
       el('div',{class:'t'}, i.cust?.nama || '(tanpa pelanggan)'),
       el('div',{class:'num',style:'font-weight:600'}, rp(t.total)),
-      el('div',{class:'s'}, el('span',{class:'mono'}, docNo(i)||'–'), ' · ', fmtDate(i.tanggal)),
+      el('div',{class:'s'}, el('span',{class:'mono'}, docNo(i)||'–'), ' · ', fmtDate(docDate(i))),
       el('div',{}, el('span',{class:'pill p-'+i.status}, STATUS[i.status]||i.status))));
   }
   if (rows.length > lim) list.append(el('button',{class:'item',type:'button',style:'display:block;text-align:center;font-weight:600;color:var(--sea)',onclick:()=>{ S.invShow = lim + 30; renderInvoiceList(); }}, `Tampilkan 30 lagi (sisa ${fmt(rows.length - lim)})`));
@@ -608,7 +612,8 @@ function renderInvoiceRight(){
   pane.append(sumberBox(d, locked));
   // meta
   pane.append(el('div',{class:'fields'},
-    el('label',{class:'f'},'Tanggal', el('input',{id:'f-tgl',type:'date',value:d.tanggal,disabled:locked,onchange:e=>{d.tanggal=e.target.value;}})),
+    el('label',{class:'f'},'Tanggal penawaran', el('input',{id:'f-tgl',type:'date',value:d.tanggal,disabled:locked,onchange:e=>{d.tanggal=e.target.value;}})),
+    isInvoiced(d) ? el('label',{class:'f'},'Tanggal invoice', el('input',{id:'f-tglinv',type:'date',value:invDate(d),disabled:locked,onchange:e=>{ if (e.target.value) d.tglFinal=e.target.value; }})) : null,
     el('label',{class:'f'},'Up. / PIC', el('input',{id:'f-up',placeholder:'mis. Bpk. Amin (Purchasing)',value:d.up||'',disabled:locked,oninput:e=>{d.up=e.target.value;}})),
     el('label',{class:'f'},'Pengiriman', el('input',{id:'f-kirim',placeholder:'mis. Lalamove, ambil sendiri, J&T Cargo',value:d.kirim||'',disabled:locked,oninput:e=>{d.kirim=e.target.value;}}))));
   // lines
@@ -1218,7 +1223,7 @@ const BCC_PDF = (() => {
       p.lines(nameL, M, 186, 15, {font:F.B, size:13, color:C.white});
       if (detL.length) p.lines(detL, M, 186 + (nameL.length-1)*15 + 15, 11.5, {size:8.5, color:C.navyText});
       p.text('TANGGAL', W-M, 167, {font:F.B, size:7, color:C.maize, align:'right'});
-      p.text(tgl(d.tanggal), W-M, 184, {font:F.B, size:11, color:C.white, align:'right'});
+      p.text(tgl(invDate(d)), W-M, 184, {font:F.B, size:11, color:C.white, align:'right'});
       if (d.kirim){ p.text('PENGIRIMAN', W-M, 201, {font:F.B, size:7, color:C.maize, align:'right'}); p.lines(kirimL, W-M, 214, 11, {size:8.8, color:C.white, align:'right'}); }
       // white card that overlaps the band
       y = bandBottom - 32;
@@ -1240,7 +1245,7 @@ const BCC_PDF = (() => {
       if (detL.length) p.lines(detL, M, detTop, 11.5, {size:8.5, color:C.muted});
       const leftBottom = detL.length ? detTop + (detL.length-1)*11.5 : 177 + (nameL.length-1)*14.5;
       // right meta
-      const meta = [['TANGGAL', tgl(d.tanggal)]];
+      const meta = [['TANGGAL', tgl(kind==='penawaran' ? d.tanggal : docDate(d))]];
       if (kind==='penawaran') meta.push(['BERLAKU HINGGA', tgl(addDays(d.tanggal, ctx.berlakuHari || 7))]);
       if (kind==='sj' && d.kirim) meta.push(['PENGIRIMAN', d.kirim]);
       let my = 160;
@@ -1465,7 +1470,7 @@ async function copyWa(){
   const lines = d.items.map((l,i)=>`${i+1}. ${l.nama}${l.garansi?' (garansi '+l.garansi+')':''}${l.ket?'\n   _'+l.ket.replace(/\n+/g,', ')+'_':''}\n   ${fmt(l.qty)} x Rp ${fmt(l.harga)} = Rp ${fmt(l.qty*l.harga)}`);
   const draft = d.status==='draft', reks = rekOf(d);
   const syarat = [d.catHarga, d.termin?`Termin: ${d.termin}`:null, d.garansi?`Garansi: ${d.garansi}`:null, d.leadTime?`Ketersediaan: ${d.leadTime}`:null].filter(Boolean);
-  const txt = [head, `Kepada: ${d.cust?.nama||''}${d.cust?.pt?' ('+d.cust.pt+')':''}`, d.up?`Up: ${d.up}`:null, `Tanggal: ${fmtDate(d.tanggal)}`, '', ...lines, '',
+  const txt = [head, `Kepada: ${d.cust?.nama||''}${d.cust?.pt?' ('+d.cust.pt+')':''}`, d.up?`Up: ${d.up}`:null, `Tanggal: ${fmtDate(draft ? d.tanggal : docDate(d))}`, '', ...lines, '',
     t.diskon?`Subtotal: Rp ${fmt(t.sub)}\n${t.diskonLabel}: -Rp ${fmt(t.diskon)}`:null, t.ongkir?`Ongkir: Rp ${fmt(t.ongkir)}`:null, `*Total: Rp ${fmt(t.total)}*`,
     (t.bayar&&!draft)?`Dibayar: Rp ${fmt(t.bayar)} · Sisa: Rp ${fmt(t.sisa)}`:null,
     syarat.length?'\n'+syarat.join('\n'):null, d.catatan?`Catatan: ${d.catatan}`:null,
@@ -1899,7 +1904,7 @@ function renderCustDetail(){
   if (c.lama) pane.append(el('div',{class:'notice n-info small'}, `Riwayat sebelum sistem: ${c.lama.order}x beli, ${fmtDate(c.lama.pertama)} – ${fmtDate(c.lama.terakhir)}, total belanja ${rp(c.lama.belanja)}. Paling sering: ${c.lama.kategori}. Segmen: ${c.lama.segmen}.`));
   pane.append(el('h3',{},'Invoice di sistem'));
   if (!invs.length) pane.append(el('div',{class:'muted small',text:'Belum ada invoice di sistem untuk pelanggan ini.'}));
-  else { const tb=el('tbody'); for (const i of invs) tb.append(el('tr',{style:'cursor:pointer',onclick:()=>{S.tab='invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id);}}, el('td',{class:'mono'},docNo(i)), el('td',{},fmtDate(i.tanggal)), el('td',{}, el('span',{class:'pill p-'+i.status},STATUS[i.status])), el('td',{class:'num'},rp(totals(i).total))));
+  else { const tb=el('tbody'); for (const i of invs) tb.append(el('tr',{style:'cursor:pointer',onclick:()=>{S.tab='invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id);}}, el('td',{class:'mono'},docNo(i)), el('td',{},fmtDate(docDate(i))), el('td',{}, el('span',{class:'pill p-'+i.status},STATUS[i.status])), el('td',{class:'num'},rp(totals(i).total))));
     pane.append(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'No'), el('th',{},'Tanggal'), el('th',{},'Status'), el('th',{class:'num'},'Total'))), tb))); }
   right.replaceChildren(pane);
 }
@@ -1943,6 +1948,62 @@ function custDialog(c, preset, done){
     el('label',{class:'f'},'Catatan (mis. kontraktor, minta faktur, termin)',f.catatan), msg,
     el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Simpan'))));
   dlg.showModal(); f.nama.focus();
+}
+
+// ---------- SOP (everyone): the daily routine, written for the store admin
+function viewSop(app){
+  const ul = (...xs) => el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'}, ...xs.map(x => el('li',{}, x)));
+  const ol = (...xs) => el('ol',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'}, ...xs.map(x => el('li',{}, x)));
+  const table = (head, rows) => el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, ...head.map(h => el('th',{}, h)))),
+    el('tbody',{}, ...rows.map(r => el('tr',{}, ...r.map((c, i) => el('td',{style: i === 0 ? 'font-weight:600' : ''}, c)))))));
+  const b = t => el('b',{}, t);
+  const panel = (title, ...kids) => el('div',{class:'panel stack small',style:'line-height:1.55'}, el('h3',{}, title), ...kids);
+  app.replaceChildren(el('div',{class:'stack',style:'max-width:860px'},
+    el('h2',{},'SOP harian admin'),
+    el('div',{class:'small muted'},'Tujuannya: setiap chat, penawaran, invoice, dan pembayaran tercatat satu kali, di hari kejadiannya.'),
+    panel('1. Rutinitas setiap hari',
+      ol(['Saat membalas chat baru yang tanpa template (cuma "halo" atau "siang"), tanya dulu: ', b('"Boleh tahu Kakak dapat nomor BCC dari mana?"')],
+         ['Pelanggan minta harga resmi: ', b('buat penawaran di sistem'), ' (lihat bagian 3).'],
+         ['Uang masuk: ', b('isi DP atau klik Tandai lunas hari itu juga'), '.'],
+         ['Akhir hari, sekitar 10 menit: ', b('isi tab Chat masuk'), ' untuk nomor WA yang kamu pegang (lihat bagian 2).'],
+         ['Setiap Senin pagi: buka tab Invoice, pilih filter ', b('Terkirim'), ' lalu ', b('DP'), ', dan follow up yang belum bayar.'])),
+    panel('2. Mengisi Chat masuk',
+      ol('Buka tab Chat masuk, pilih tanggal dan nomor WA.',
+         'Hitung orang yang chat hari itu, per sumber (lihat patokan di bagian 5), lalu isi angkanya.',
+         'Klik Simpan. Kalau salah, klik tanggalnya di Rekap chat, ubah angkanya, lalu Simpan lagi.'),
+      el('div',{}, b('Dihitung'), ' (satu orang dihitung satu kali, di hari pertama dia bertanya):'),
+      ul('Orang baru yang pertama kali chat: masukkan sesuai sumbernya.',
+         ['Pelanggan yang sudah pernah beli dan menanyakan barang atau harga untuk kebutuhan baru: ', b('Langganan (order lagi)'), ', walaupun akhirnya tidak jadi order.'],
+         'Mulai 2027, pelanggan dari 2026 juga masuk Langganan (order lagi), termasuk yang menindaklanjuti penawaran lama.'),
+      el('div',{}, b('Tidak dihitung'), ':'),
+      ul('Lanjutan obrolan dari hari sebelumnya tentang barang yang sama.',
+         'Follow up atau konfirmasi pembayaran, tanya resi, jadwal kirim.',
+         'Garansi, komplain, cara pasang, sekadar salam.',
+         'Orang yang pernah chat tapi belum pernah beli, lalu chat lagi.')),
+    panel('3. Dari penawaran sampai lunas',
+      table(['Kejadian','Yang dilakukan di sistem'], [
+        ['Minta penawaran', 'Tab Invoice → Invoice baru → pilih pelanggan (atau Pelanggan baru) → isi barang → Simpan → kirim PDF penawaran.'],
+        ['Setuju, minta invoice', ['Buka ', b('penawaran yang sama'), ' → Finalkan. Jangan membuat invoice baru. Tanggal invoice terisi otomatis hari itu.']],
+        ['Bayar sebagian (DP)', 'Isi "Sudah dibayar / DP" → Simpan.'],
+        ['Lunas', ['Klik ', b('Tandai lunas'), ' di hari uang masuk, termasuk invoice lama yang baru dibayar.']],
+        ['Batal', 'Klik Batalkan di dokumennya.']]),
+      el('div',{}, 'Jangan mengganti tanggal penawaran. Kalau tanggal invoice perlu diubah, ubah di kolom Tanggal invoice.')),
+    panel('4. Pelanggan baru',
+      ul('Daftarkan pelanggan hanya saat dia minta penawaran. Orang yang baru tanya-tanya cukup dihitung di Chat masuk.',
+         'Nomor HP wajib, format apa pun boleh (08…, +62…, pakai strip atau spasi). Pembeli yang datang langsung dan tidak mau memberi nomor: centang "Datang langsung, tanpa nomor".',
+         ['Muncul "Nomor HP ini sudah terdaftar"? Orangnya sudah ada. ', b('Cari nama atau nomornya, jangan buat baru.')],
+         'Isi "Tahu BCC dari mana?" satu kali saja. Order berikutnya ikut otomatis.',
+         ['Pelanggan yang pernah beli tapi belum ada di sistem (misalnya pelanggan 2026 setelah data baru): pilih ', b('Langganan lama'), '.'])),
+    panel('5. Patokan sumber',
+      table(['Tanda di chat','Sumber'], [
+        ['Link berakhiran "?dari=iklan-google"', 'Iklan Google'],
+        ['Chat ke 0852: "Halo, bisa dibantu dengan lampu…"', 'Iklan Google'],
+        ['"Hi, Saya tertarik dengan produk yang ditawarkan https://berkatcahayacemerlang.com/…" tanpa tanda iklan', 'Website'],
+        ['Menyebut Tokopedia atau Shopee, atau kirim link/foto dari toko kita di sana', 'Tokopedia / Shopee'],
+        ['"Dapat nomor dari Pak/Bu …"', 'Rekomendasi (di data pelanggan, isi nama yang merekomendasikan)'],
+        ['Sudah pernah beli', 'Chat masuk: Langganan (order lagi)'],
+        ['Datang ke toko', 'Data pelanggan: Datang langsung ke toko'],
+        ['Sudah ditanya, tetap tidak jelas', 'Tidak tahu']]))));
 }
 
 // ---------- CHAT MASUK (everyone): how many new people chatted each day, per store WhatsApp number and source.
@@ -2024,19 +2085,19 @@ function viewChat(app){
     el('div',{class:'spread',style:'gap:8px;flex-wrap:wrap'}, el('h3',{},'Rekap chat'), el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, viewSel, perSel)),
     el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Tanggal'), ...cols.map(([l]) => el('th',{class:'num'}, l)), el('th',{class:'num'},'Total'))), tb)),
     el('div',{class:'small muted'}, (S.chatView === 'nomor' ? '' : 'Kolom sumber yang belum pernah diisi di periode ini disembunyikan. ') + 'Klik tanggal untuk mengisi atau mengubahnya.'));
+  const li = (...xs) => el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'}, ...xs.map(x => el('li',{}, x)));
   const guide = el('div',{class:'panel stack small'}, el('h3',{},'Cara menghitung'),
-    el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'},
-      el('li',{},'Hitung orang yang baru pertama kali chat (tidak ada riwayat chat sebelumnya). Satu orang dihitung satu kali.'),
-      el('li',{},'Pelanggan yang sudah pernah beli lalu chat lagi untuk order baru: masukkan ke "Langganan (order lagi)".'),
-      el('li',{},'Orang yang pernah chat tapi belum pernah beli, lalu chat lagi: tidak dihitung lagi.'),
-      el('li',{},'Isi per nomor WhatsApp. Boleh diisi di akhir hari dan bisa diubah lagi.')),
+    li('Hitung orang, bukan pesan. Satu pertanyaan pembelian dihitung satu kali, di hari pertama dia bertanya.',
+       'Orang baru yang pertama kali chat: masukkan sesuai sumbernya.',
+       'Pelanggan yang sudah pernah beli dan menanyakan barang atau harga untuk kebutuhan baru: "Langganan (order lagi)", walaupun akhirnya tidak jadi order. Mulai 2027, pelanggan dari 2026 juga masuk sini.',
+       'Tidak dihitung: lanjutan obrolan hari sebelumnya, follow up pembayaran, tanya resi, garansi atau komplain, dan orang yang pernah chat tapi belum pernah beli lalu chat lagi.'),
     el('h3',{style:'margin-top:6px'},'Patokan sumber'),
-    el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'},
-      el('li',{},'Ada "?dari=iklan-google" di link, atau ke 0852 dengan "Halo, bisa dibantu dengan lampu…": Iklan Google'),
-      el('li',{},'"Hi, Saya tertarik dengan produk yang ditawarkan…" tanpa tanda iklan: Website'),
-      el('li',{},'Menyebut Tokopedia/Shopee, atau kirim link/foto toko: Tokopedia / Shopee'),
-      el('li',{},'Dapat nomor dari orang lain: Rekomendasi'),
-      el('li',{},'Cuma "halo" atau "siang": tanya dulu dapat nomor BCC dari mana. Kalau tetap tidak jelas: Tidak tahu')));
+    li('Ada "?dari=iklan-google" di link, atau ke 0852 dengan "Halo, bisa dibantu dengan lampu…": Iklan Google',
+       '"Hi, Saya tertarik dengan produk yang ditawarkan…" tanpa tanda iklan: Website',
+       'Menyebut Tokopedia/Shopee, atau kirim link/foto toko: Tokopedia / Shopee',
+       'Dapat nomor dari orang lain: Rekomendasi',
+       'Cuma "halo" atau "siang": tanya dulu dapat nomor BCC dari mana. Kalau tetap tidak jelas: Tidak tahu'),
+    el('div',{}, el('button',{class:'b',type:'button',onclick:() => { S.tab = 'sop'; render(); renderTabs(); }},'Baca SOP lengkap')));
   app.replaceChildren(el('div',{class:'grid2'}, el('div',{class:'stack'}, form, guide), el('div',{class:'stack'}, recent)));
 }
 
