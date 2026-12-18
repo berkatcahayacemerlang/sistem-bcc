@@ -614,6 +614,7 @@ function renderInvoiceRight(){
   pane.append(el('div',{class:'fields'},
     el('label',{class:'f'},'Tanggal penawaran', el('input',{id:'f-tgl',type:'date',value:d.tanggal,disabled:locked,onchange:e=>{d.tanggal=e.target.value;}})),
     isInvoiced(d) ? el('label',{class:'f'},'Tanggal invoice', el('input',{id:'f-tglinv',type:'date',value:invDate(d),disabled:locked,onchange:e=>{ if (e.target.value) d.tglFinal=e.target.value; }})) : null,
+    d.status==='lunas' ? el('label',{class:'f'},'Tanggal lunas', el('input',{id:'f-tgllunas',type:'date',value:d.tglLunas||'',max:todayISO(),disabled:locked,onchange:e=>{ if (e.target.value) d.tglLunas=e.target.value; }})) : null,
     el('label',{class:'f'},'Up. / PIC', el('input',{id:'f-up',placeholder:'mis. Bpk. Amin (Purchasing)',value:d.up||'',disabled:locked,oninput:e=>{d.up=e.target.value;}})),
     el('label',{class:'f'},'Pengiriman', el('input',{id:'f-kirim',placeholder:'mis. Lalamove, ambil sendiri, J&T Cargo',value:d.kirim||'',disabled:locked,oninput:e=>{d.kirim=e.target.value;}}))));
   // lines
@@ -946,7 +947,22 @@ async function persist(quiet){
     return true;
   }catch(e){ console.error(e); toast(e?.code==='quota_exceeded' ? 'Penyimpanan penuh. Hubungi pemilik.' : 'Gagal menyimpan. Coba lagi.'); return false; }
 }
-async function markPaid(){ const d=S.draft; d.dibayar = totals(d).total; d.status='lunas'; await persist(); }
+// asks for the day the money came in (default today); that day is the deal date in the lead report and on the PDF
+function markPaid(){
+  const d = S.draft, dlg = $('#dlg'), today = todayISO();
+  const tgl = el('input',{type:'date',id:'paid-tgl',value:today,max:today});
+  const msg = el('div',{class:'small',style:'color:var(--bad)'});
+  dlg.replaceChildren(el('form',{class:'stack',onsubmit:async e => { e.preventDefault();
+      const v = tgl.value;
+      if (!v){ msg.textContent = 'Isi tanggal pelunasan.'; return; }
+      if (v > today){ msg.textContent = 'Tanggal pelunasan tidak boleh lewat dari hari ini.'; return; }
+      dlg.close(); d.dibayar = totals(d).total; d.status = 'lunas'; d.tglLunas = v; await persist(); }},
+    el('h3',{},'Tandai lunas'),
+    el('div',{class:'small muted'}, `${docNo(d) || 'Invoice'} · ${d.cust?.nama || ''} · total ${rp(totals(d).total)}`),
+    el('label',{class:'f'},'Tanggal uang pelunasan masuk', tgl), msg,
+    el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:() => dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Tandai lunas'))));
+  dlg.showModal(); tgl.focus();
+}
 
 function confirmBox(title, text, okLabel, fn){
   const dlg=$('#dlg');
@@ -1108,10 +1124,11 @@ const BCC_PDF = (() => {
         yy += 4;
         p.text(t.sisa > 0 ? 'Sudah dibayar (DP)' : 'Sudah dibayar', x+10, yy+11, {size:8.5, color:C.muted}); p.text(rp(t.bayar), xR-10, yy+11, {size:9, align:'right'}); yy += 16;
         p.text('Sisa tagihan', x+10, yy+11, {font:F.B, size:9, color:C.ink}); p.text(t.sisa > 0 ? rp(t.sisa) : 'LUNAS', xR-10, yy+11, {font:F.B, size:10, color: t.sisa > 0 ? C.ink : C.ok, align:'right'}); yy += 16;
+        if (d.status==='lunas' && d.tglLunas){ p.text('Dilunasi', x+10, yy+11, {size:8.5, color:C.muted}); p.text(tgl(d.tglLunas), xR-10, yy+11, {size:9, align:'right'}); yy += 16; }
       }
       return yy;
     }
-    function totalsHeight(){ let h = 26; if (t.diskon || t.ongkir) h += (1 + (t.diskon?1:0) + (t.ongkir?1:0))*16 + 2; if (kind==='invoice' && t.bayar>0) h += 36; return h; }
+    function totalsHeight(){ let h = 26; if (t.diskon || t.ongkir) h += (1 + (t.diskon?1:0) + (t.ongkir?1:0))*16 + 2; if (kind==='invoice' && t.bayar>0) h += 36; if (kind==='invoice' && t.bayar>0 && d.status==='lunas' && d.tglLunas) h += 16; return h; }
 
     // ---- signature block, centered on cx; returns bottom y
     function signature(p, cx, y, label){
@@ -1472,7 +1489,7 @@ async function copyWa(){
   const syarat = [d.catHarga, d.termin?`Termin: ${d.termin}`:null, d.garansi?`Garansi: ${d.garansi}`:null, d.leadTime?`Ketersediaan: ${d.leadTime}`:null].filter(Boolean);
   const txt = [head, `Kepada: ${d.cust?.nama||''}${d.cust?.pt?' ('+d.cust.pt+')':''}`, d.up?`Up: ${d.up}`:null, `Tanggal: ${fmtDate(draft ? d.tanggal : docDate(d))}`, '', ...lines, '',
     t.diskon?`Subtotal: Rp ${fmt(t.sub)}\n${t.diskonLabel}: -Rp ${fmt(t.diskon)}`:null, t.ongkir?`Ongkir: Rp ${fmt(t.ongkir)}`:null, `*Total: Rp ${fmt(t.total)}*`,
-    (t.bayar&&!draft)?`Dibayar: Rp ${fmt(t.bayar)} · Sisa: Rp ${fmt(t.sisa)}`:null,
+    (t.bayar&&!draft)?(d.status==='lunas' && d.tglLunas ? `Dibayar: Rp ${fmt(t.bayar)} · LUNAS ${fmtDate(d.tglLunas)}` : `Dibayar: Rp ${fmt(t.bayar)} · Sisa: Rp ${fmt(t.sisa)}`):null,
     syarat.length?'\n'+syarat.join('\n'):null, d.catatan?`Catatan: ${d.catatan}`:null,
     (!draft && reks.length)?`\nPembayaran ke:\n${reks.map(r=>`${r.bank} ${r.no} a.n. ${r.nama}`).join('\n')}`:null,
     draft?`\nPenawaran berlaku ${syaratDef().berlakuHari||7} hari.`:null].filter(x=>x!=null).join('\n');
@@ -1985,7 +2002,7 @@ function viewSop(app){
         ['Minta penawaran', 'Tab Invoice → Invoice baru → pilih pelanggan (atau Pelanggan baru) → isi barang → Simpan → kirim PDF penawaran.'],
         ['Setuju, minta invoice', ['Buka ', b('penawaran yang sama'), ' → Finalkan. Jangan membuat invoice baru. Tanggal invoice terisi otomatis hari itu.']],
         ['Bayar sebagian (DP)', 'Isi "Sudah dibayar / DP" → Simpan.'],
-        ['Lunas', ['Klik ', b('Tandai lunas'), ' di hari uang masuk, termasuk invoice lama yang baru dibayar.']],
+        ['Lunas', ['Klik ', b('Tandai lunas'), ', lalu isi tanggal uang pelunasan masuk (otomatis hari ini). Berlaku juga untuk invoice lama yang baru dibayar.']],
         ['Batal', 'Klik Batalkan di dokumennya.']]),
       el('div',{}, 'Jangan mengganti tanggal penawaran. Kalau tanggal invoice perlu diubah, ubah di kolom Tanggal invoice.')),
     panel('4. Pelanggan baru',
