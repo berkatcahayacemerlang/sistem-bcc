@@ -146,6 +146,7 @@ const db = { doc: p => docRef(String(p).replace(/^\/+|\/+$/g, '')), collection: 
 async function exportAll(prog = () => {}) {
   const out = { format: 'sistem-bcc-export', version: 1, exportedAt: new Date().toISOString(), docs: {}, imgs: {}, warn: [] };
   const fixed = ['settings/public', 'settings/pricing', 'catalog/alias', 'stok/saldo', 'stok/pengaturan', 'meta/sphCounter', 'meta/invoiceCounter'];
+  for (let y = 2026; y <= new Date().getFullYear(); y++) fixed.push('meta/chat-' + y);
   for (let i = 0; i < 4; i++) fixed.push('catalog/b' + i);
   for (let i = 0; i < 16; i++) fixed.push('customers/b' + i);
   let k = 0;
@@ -176,6 +177,8 @@ async function wipeData(prog = () => {}) {
     }
     if (c === 'invoices') inv = q.docs.length;
   }
+  prog('Menghapus jumlah chat masuk…');
+  for (const d of (await F.getDocs(F.collection(fs, 'meta'))).docs) if (d.id.startsWith('chat-')) await F.deleteDoc(d.ref);
   prog('Menghapus pelanggan…');
   const batch = F.writeBatch(fs);
   for (let i = 0; i < 16; i++) {

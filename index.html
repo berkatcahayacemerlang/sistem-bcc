@@ -278,6 +278,14 @@ const STATUS = {draft:'Draft', izin:'Menunggu izin', final:'Terkirim', dp:'DP', 
 const SUMBER = [['WEBSITE','Website (bukan dari iklan / tidak tahu)'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],['TIKTOK','TikTok'],['INSTAGRAM','Instagram'],
   ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sebelum 2026)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
 const sumberLabel = k => (SUMBER.find(x => x[0] === k) || [k, k])[1];
+// "Chat masuk": new chats per day, per store WhatsApp number and source. ULANG = a past buyer asking for a new order.
+const WA_LINES = [['0878','0878 (HP toko)'],['0852','0852']];
+const CHAT_SRC = [['GOOGLE ADS','Iklan Google'],['WEBSITE','Website'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],['TIKTOK','TikTok'],['INSTAGRAM','Instagram'],
+  ['REKOMENDASI CUSTOMER','Rekomendasi'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu'],['ULANG','Langganan (order lagi)']];
+const repLabel = k => (CHAT_SRC.find(x => x[0] === k) || [k, sumberLabel(k)])[1];
+const chatDoc = y => 'meta/chat-' + y;
+const chatDay = d => S.chatY?.[d.slice(0,4)]?.[d] || {};
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); };
 const sumberCode = s => { const u = String(s||'').trim().toUpperCase(); return SUMBER.some(x => x[0] === u) ? u : ''; };
 function sumberSelect(value, onChange, disabled, id){
   return el('select',{id, disabled, onchange:e=>onChange(e.target.value)},
@@ -403,6 +411,8 @@ const NB_CAT = 4, NB_CUST = 16;
   for (let i=0;i<NB_CAT;i++) db.doc('catalog/b'+i).onSnapshot(s => { S.catB[i] = s.exists ? (s.data().items||{}) : {}; rebuildCat(); S.loaded.cat=true; refresh('data'); }, err);
   for (let i=0;i<NB_CUST;i++) db.doc('customers/b'+i).onSnapshot(s => { S.custB[i] = s.exists ? (s.data().items||{}) : {}; rebuildCust(); S.loaded.cust=true; refresh('data'); }, err);
   db.collection('invoices').orderBy('createdAt','desc').limit(1000).onSnapshot(q => { S.inv = q.docs.map(d => ({id:d.id, ...d.data()})); S.loaded.inv=true; refresh('data'); }, err);
+  S.chatY = {};
+  { const y = +todayISO().slice(0,4); for (const yy of [y - 1, y]) db.doc(chatDoc(yy)).onSnapshot(s => { S.chatY[yy] = s.exists ? (s.data().items || {}) : {}; S.loaded.chat = true; refresh('data'); }, err); }
   db.collection('approvals').onSnapshot(q => { S.appr = Object.fromEntries(q.docs.map(d => [d.id, d.data()])); refresh('data'); }, err);
   if (S.owner){
     db.doc('costs/all').onSnapshot(s => { S.costs = s.exists ? (s.data().items||{}) : {}; refresh('data'); }, err);
@@ -424,6 +434,7 @@ function refresh(kind){
     // never rebuild an open editor because of background data; only lists and read-only panels
     if (S.tab==='invoice' && S.draft && kind==='data'){ renderInvoiceList(); return; }
     if (S.tab==='stok' && S.stokView==='catat' && kind==='data' && $('#stForm')){ updateStokLive(); return; }
+    if (S.tab==='chat' && kind==='data' && S.chatDraft?.dirty) return;
     render();
   }, 60);
 }
@@ -431,7 +442,7 @@ function refresh(kind){
 // ---------- tabs
 function pendingCount(){ return S.inv.filter(i => i.status==='izin').length; }
 function renderTabs(){
-  const tabs = [['invoice','Invoice'],['stok','Stok'],['pelanggan','Pelanggan'],['harga','Daftar Harga']];
+  const tabs = [['invoice','Invoice'],['chat','Chat masuk'],['stok','Stok'],['pelanggan','Pelanggan'],['harga','Daftar Harga']];
   if (S.owner){ tabs.push(['sumber','Sumber lead']); tabs.push(['izin','Izin']); tabs.push(['pengaturan','Pengaturan']); }
   const nav = $('#tabs'); nav.replaceChildren();
   for (const [k,label] of tabs){
@@ -453,7 +464,7 @@ function render(){
       el('p',{class:'small muted',style:'margin:0'},'Hubungi pemilik toko untuk akses.')));
     return;
   }
-  ({invoice:viewInvoice, stok:viewStock, pelanggan:viewCustomers, harga:viewPrices, sumber:S.owner?viewSumber:viewInvoice, izin:viewApprovals, pengaturan:viewSettings}[S.tab]||viewInvoice)(app);
+  ({invoice:viewInvoice, chat:viewChat, stok:viewStock, pelanggan:viewCustomers, harga:viewPrices, sumber:S.owner?viewSumber:viewInvoice, izin:viewApprovals, pengaturan:viewSettings}[S.tab]||viewInvoice)(app);
 }
 
 // ---------- pricing logic
@@ -903,6 +914,8 @@ async function persist(quiet){
   try{
     if (!d.id){ d.id = rid('i'); d.noSph = await nextSphNo(); d.createdAt = now; d.dibuatOleh = S.uid||null; }
     if (!d.no && ['final','dp','lunas'].includes(d.status)) d.no = await nextInvoiceNo();
+    // the day the invoice was sent (finalized); the lead report counts invoices on this day
+    if (['final','dp','lunas'].includes(d.status) && !d.tglFinal) d.tglFinal = todayISO();
     d.updatedAt = now;
     // the document keeps a copy of the customer's lead source; a source picked here goes onto the customer after saving
     const c = d.cust?.id ? S.cust[d.cust.id] : null, newSumber = !c?.sumber && d.sumber ? d.sumber : '';
@@ -1864,8 +1877,7 @@ function renderCustList(){
     el('div',{class:'t'},c.nama), el('div',{class:'small muted'}, lastBuy(c)?fmtDate(lastBuy(c)):''),
     el('div',{class:'s'}, [c.pt, c.hp].filter(Boolean).join(' · ') || '–'), el('div',{})));
   const inp = el('input',{class:'search',id:'custQ',type:'search',placeholder:'Cari nama, perusahaan, HP, alamat…',value:S.custQ,oninput:e=>{S.custQ=e.target.value; renderCustList(); const n=$('#custQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
-  mount(left, el('div',{class:'spread'}, el('h2',{},'Pelanggan'), el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(null,'',c=>{S.custSel=c.id; renderCustList(); renderCustDetail();},{lagi:true})},'Catat pelanggan / chat baru')),
-    el('div',{class:'small muted'},'Ada chat baru yang belum jadi penawaran? Catat di sini: nomor HP, nama, dan tahu BCC dari mana. Boleh dicatat di akhir hari.'),
+  mount(left, el('div',{class:'spread'}, el('h2',{},'Pelanggan'), el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(null,'',c=>{S.custSel=c.id; renderCustList(); renderCustDetail();})},'Pelanggan baru')),
     inp, el('div',{class:'small muted'}, `${fmt(rows.length)} pelanggan${rows.length>150?' · tampil 150 teratas, persempit pencarian':''}`), list);
 }
 function renderCustDetail(){
@@ -1886,14 +1898,10 @@ function renderCustDetail(){
     pane.append(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'No'), el('th',{},'Tanggal'), el('th',{},'Status'), el('th',{class:'num'},'Total'))), tb))); }
   right.replaceChildren(pane);
 }
-// opts (new customers only): lagi = show "Simpan & catat lagi" (logging several chats at the end of the day),
-// sumber / tgl = carry the previous entry's source and date into the next one
-function custDialog(c, preset, done, opts = {}){
+function custDialog(c, preset, done){
   const dlg=$('#dlg'); const isNew=!c;
   const f = {nama:el('input',{id:'c-nama',required:true,value:c?.nama ?? (/^\+?\d[\d\s-]{6,}$/.test(preset||'')?'':(preset||''))}), pt:el('input',{id:'c-pt',value:c?.pt||''}), hp:el('input',{id:'c-hp',inputmode:'tel',value:c?.hp ?? (/^\+?\d[\d\s-]{6,}$/.test(preset||'')?preset:'')}), alamat:el('textarea',{id:'c-alamat',rows:2,value:c?.alamat||''}), catatan:el('textarea',{id:'c-cat',rows:2,value:c?.catatan||''})};
-  let sumber = c?.sumber || (isNew ? opts.sumber || '' : '');
-  const tglF = el('input',{type:'date',id:'c-tgl',max:todayISO(),value: isNew ? (opts.tgl || todayISO()) : (c.dibuat || '')});
-  let lagi = false;
+  let sumber = c?.sumber || '';
   const ketF = el('label',{class:'f'},'Direkomendasikan oleh', el('input',{id:'c-sumberket',value:c?.sumberKet||'',placeholder:'nama customer yang merekomendasikan'}));
   const syncKet = () => { ketF.hidden = sumber !== 'REKOMENDASI CUSTOMER'; };
   const sumberF = sumberSelect(sumber, v => { sumber = v; syncKet(); }, false, 'c-sumber'); syncKet();
@@ -1906,15 +1914,12 @@ function custDialog(c, preset, done, opts = {}){
       if (hp && (hp.length < 10 || hp.length > 15)){ msg.textContent='Nomor HP sepertinya belum lengkap. Periksa lagi.'; f.hp.focus(); return; }
       if (hp && Object.values(S.cust).some(x=>x.hp===hp && x.id!==c?.id)){ msg.textContent='Nomor HP ini sudah terdaftar. Cari pelanggan itu di daftar.'; return; }
       if (isNew && hp && !sumber){ msg.textContent='Pilih pelanggan ini tahu BCC dari mana. Kalau tidak tahu, pilih "Tidak tahu".'; return; }
-      if (tglF.value && tglF.value > todayISO()){ msg.textContent='Tanggal pertama chat tidak boleh lewat dari hari ini.'; return; }
       // a walk-in buyer without a number counts as "came to the shop" unless a source was picked
       if (!hp && !sumber) sumber = 'WALK IN';
       const id = c?.id || (hp ? 'c'+hp : rid('n'));
       const b = c?.b ?? bucketOf(id, NB_CUST);
       const data = {nama, pt:f.pt.value.trim(), hp, alamat:f.alamat.value.trim(), catatan:f.catatan.value.trim()};
-      // dibuat = the day this person first chatted or came in; it counts as a new lead in that month
-      if (isNew) data.dibuat = tglF.value || todayISO();
-      else if (tglF.value && tglF.value !== (c.dibuat || '')) data.dibuat = tglF.value;
+      if (isNew) data.dibuat = todayISO();
       if (!hp) data.tanpaHp = true; else if (c?.tanpaHp) data.tanpaHp = null;
       if (sumber){ data.sumber = sumber; data.sumberKet = sumber === 'REKOMENDASI CUSTOMER' ? ketF.querySelector('input').value.trim() : (c?.sumberKet ? null : undefined); if (sumber !== c?.sumber) data.sumberTgl = todayISO(); }
       else if (c?.sumber){ data.sumber = null; data.sumberKet = null; }
@@ -1923,124 +1928,240 @@ function custDialog(c, preset, done, opts = {}){
         try{ await ref.update({items:{[id]:data}}); } catch(err){ if (err?.code==='invalid_argument') await ref.set({items:{...(S.custB[b]||{}), [id]:data}}); else throw err; }
         dlg.close(); toast(isNew?'Pelanggan ditambahkan.':'Data pelanggan disimpan.');
         const local = {...(c||{}), ...data, id, b}; S.cust[id]=local; done && done(local);
-        if (lagi) custDialog(null, '', done, {lagi:true, sumber, tgl:tglF.value});
       }catch(err){ console.error(err); msg.textContent='Gagal menyimpan. Coba lagi.'; }
     }},
     el('h3',{}, isNew?'Pelanggan baru':'Ubah pelanggan'),
-    isNew ? el('div',{class:'small muted'},'Chat baru yang belum jadi penawaran juga dicatat di sini. Isi nomor HP, nama, dan sumbernya. Nanti saat dibuatkan penawaran, tinggal pilih pelanggan ini.') : null,
     el('label',{class:'f'},'Nama *',f.nama), el('div',{class:'fields'}, el('label',{class:'f'},'Perusahaan / instansi',f.pt), el('label',{class:'f'},'Nomor HP / WA *',f.hp)),
     el('label',{class:'small',style:'display:flex;gap:6px;align-items:center'}, noHp, 'Datang langsung, tanpa nomor (pembeli tidak mau memberi nomor)'),
     el('label',{class:'f'},'Alamat kirim',f.alamat),
-    el('div',{class:'fields'}, el('label',{class:'f'}, isNew ? 'Tahu BCC dari mana? *' : 'Tahu BCC dari mana? (sumber lead)', sumberF), el('label',{class:'f'},'Tanggal pertama chat / datang', tglF)), ketF,
+    el('div',{class:'fields'}, el('label',{class:'f'}, isNew ? 'Tahu BCC dari mana? *' : 'Tahu BCC dari mana? (sumber lead)', sumberF), ketF),
     el('label',{class:'f'},'Catatan (mis. kontraktor, minta faktur, termin)',f.catatan), msg,
-    el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'),
-      (isNew && opts.lagi) ? el('button',{class:'b',type:'submit',onclick:()=>{ lagi = true; }},'Simpan & catat lagi') : null,
-      el('button',{class:'b primary',type:'submit',onclick:()=>{ lagi = false; }},'Simpan'))));
+    el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Simpan'))));
   dlg.showModal(); f.nama.focus();
 }
 
-// ---------- LEAD SOURCES (owner): per source, quotes made, invoices sent, deals paid in full, revenue and new customers
+// ---------- CHAT MASUK (everyone): how many new people chatted each day, per store WhatsApp number and source.
+// Only counts are kept (no names or numbers), so people who only ask around never clutter the customer list.
+function viewChat(app){
+  const today = todayISO();
+  S.chatD ||= today; S.chatL ||= WA_LINES[0][0];
+  const key = S.chatD + '|' + S.chatL, saved = chatDay(S.chatD)[S.chatL] || {};
+  const fromSaved = () => Object.fromEntries(CHAT_SRC.map(([k]) => [k, +saved[k] || 0]));
+  if (!S.chatDraft || S.chatDraft.key !== key) S.chatDraft = {key, n:fromSaved(), dirty:false};
+  else if (!S.chatDraft.dirty) S.chatDraft.n = fromSaved();
+  const D = S.chatDraft, ro = !S.canWrite;
+  const total = el('strong',{}), status = el('span',{class:'small muted'});
+  const sync = () => { total.textContent = fmt(Object.values(D.n).reduce((a,b) => a + b, 0)) + ' chat';
+    status.textContent = D.dirty ? 'Belum disimpan' : saved._at ? 'Tersimpan' : 'Belum diisi'; status.style.color = D.dirty ? 'var(--warn)' : ''; };
+  const go = fn => { if (D.dirty) confirmBox('Pindah tanpa menyimpan?', 'Jumlah chat yang baru diisi belum disimpan.', 'Pindah', () => { S.chatDraft = null; fn(); viewChat(app); }); else { S.chatDraft = null; fn(); viewChat(app); } };
+  const rows = el('div',{class:'stack',style:'gap:6px'});
+  for (const [k, l] of CHAT_SRC){
+    const inp = el('input',{type:'number',min:0,step:1,inputmode:'numeric',value:D.n[k],disabled:ro,style:'width:64px;text-align:center','aria-label':'Jumlah chat ' + l,
+      oninput:e => { D.n[k] = Math.max(0, Math.floor(+e.target.value || 0)); D.dirty = true; sync(); }});
+    const step = d => { D.n[k] = Math.max(0, D.n[k] + d); inp.value = D.n[k]; D.dirty = true; sync(); };
+    rows.append(el('div',{class:'spread',style:'gap:8px'}, el('span',{}, l),
+      el('div',{class:'row',style:'gap:6px;flex-wrap:nowrap'},
+        el('button',{class:'b',type:'button','aria-label':'Kurangi ' + l,disabled:ro,onclick:() => step(-1)},'−'), inp,
+        el('button',{class:'b',type:'button','aria-label':'Tambah ' + l,disabled:ro,onclick:() => step(1)},'+'))));
+  }
+  const save = el('button',{class:'b primary',type:'button',disabled:ro,onclick:async () => {
+    save.disabled = true;
+    const y = S.chatD.slice(0,4), line = {...D.n, _at:new Date().toISOString(), _oleh:S.uid || null};
+    try {
+      const ref = S.db.doc(chatDoc(y));
+      // only this day and this number are written, so two people filling different numbers never overwrite each other
+      try { await ref.update({items:{[S.chatD]:{[S.chatL]:line}}}); }
+      catch (err){ if (err?.code === 'invalid_argument') await ref.set({items:{...(S.chatY[y] || {}), [S.chatD]:{...(S.chatY[y]?.[S.chatD] || {}), [S.chatL]:line}}}); else throw err; }
+      ((S.chatY[y] ||= {})[S.chatD] ||= {})[S.chatL] = line;
+      D.dirty = false; toast('Jumlah chat tersimpan.');
+    } catch (err){ console.error(err); toast('Gagal menyimpan. Coba lagi.'); }
+    viewChat(app);
+  }},'Simpan');
+  const dateInp = el('input',{type:'date',id:'chatD',max:today,value:S.chatD,onchange:e => { const v = e.target.value; if (!v) return; go(() => { S.chatD = v; }); }});
+  const lineSel = el('select',{id:'chatL','aria-label':'Nomor WhatsApp',onchange:e => { const v = e.target.value; e.target.value = S.chatL; go(() => { S.chatL = v; }); }},
+    ...WA_LINES.map(([k, l]) => el('option',{value:k,selected:S.chatL === k}, 'WA ' + l)));
+  const form = el('div',{class:'panel stack'},
+    el('h3',{},'Chat masuk'),
+    el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, el('label',{class:'f',style:'flex:1;min-width:150px'},'Tanggal', dateInp), el('label',{class:'f',style:'flex:1;min-width:150px'},'Nomor WhatsApp', lineSel)),
+    rows,
+    el('div',{class:'spread',style:'border-top:1px solid var(--line);padding-top:10px;gap:8px'}, el('div',{class:'stack',style:'gap:0'}, total, status), save));
+  sync();
+  // last 14 days, both numbers
+  const tb = el('tbody'), sum = o => CHAT_SRC.reduce((a, [k]) => a + (+o?.[k] || 0), 0);
+  for (let i = 0; i < 14; i++){
+    const d = addDays(today, -i), day = chatDay(d), per = WA_LINES.map(([ln]) => day[ln]);
+    tb.append(el('tr',{class:'pick' + (d === S.chatD ? ' sel' : ''),onclick:() => go(() => { S.chatD = d; })},
+      el('td',{}, fmtDate(d)), ...per.map(o => el('td',{class:'num'}, o ? fmt(sum(o)) : el('span',{class:'muted'},'–'))), el('td',{class:'num',style:'font-weight:600'}, fmt(per.reduce((a, o) => a + sum(o), 0)))));
+  }
+  const recent = el('div',{class:'panel stack'}, el('h3',{},'14 hari terakhir'),
+    el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Tanggal'), ...WA_LINES.map(([ln]) => el('th',{class:'num'},'WA ' + ln)), el('th',{class:'num'},'Total'))), tb)),
+    el('div',{class:'small muted'},'Klik tanggal untuk mengisi atau mengubahnya.'));
+  const guide = el('div',{class:'panel stack small'}, el('h3',{},'Cara menghitung'),
+    el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'},
+      el('li',{},'Hitung orang yang baru pertama kali chat (tidak ada riwayat chat sebelumnya). Satu orang dihitung satu kali.'),
+      el('li',{},'Pelanggan yang sudah pernah beli lalu chat lagi untuk order baru: masukkan ke "Langganan (order lagi)".'),
+      el('li',{},'Orang yang pernah chat tapi belum pernah beli, lalu chat lagi: tidak dihitung lagi.'),
+      el('li',{},'Isi per nomor WhatsApp. Boleh diisi di akhir hari dan bisa diubah lagi.')),
+    el('h3',{style:'margin-top:6px'},'Patokan sumber'),
+    el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'},
+      el('li',{},'Ada "?dari=iklan-google" di link, atau ke 0852 dengan "Halo, bisa dibantu dengan lampu…": Iklan Google'),
+      el('li',{},'"Hi, Saya tertarik dengan produk yang ditawarkan…" tanpa tanda iklan: Website'),
+      el('li',{},'Menyebut Tokopedia/Shopee, atau kirim link/foto toko: Tokopedia / Shopee'),
+      el('li',{},'Dapat nomor dari orang lain: Rekomendasi'),
+      el('li',{},'Cuma "halo" atau "siang": tanya dulu dapat nomor BCC dari mana. Kalau tetap tidak jelas: Tidak tahu')));
+  app.replaceChildren(el('div',{class:'grid2'}, el('div',{class:'stack'}, form, guide), el('div',{class:'stack'}, recent)));
+}
+
+// ---------- LEAD SOURCES (owner): per source, new chats (per WhatsApp number), people quoted, invoiced and paid in full, revenue
 function viewSumber(app){
-  const today = todayISO(), BL = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  const today = todayISO(), yest = addDays(today, -1), BL = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
   const months = new Set([today.slice(0,7)]), years = new Set([today.slice(0,4)]);
-  for (const i of S.inv) if (i.tanggal){ months.add(i.tanggal.slice(0,7)); years.add(i.tanggal.slice(0,4)); }
-  for (const c of Object.values(S.cust)) if (!c.lama && c.dibuat){ months.add(c.dibuat.slice(0,7)); years.add(c.dibuat.slice(0,4)); }
+  for (const i of S.inv) for (const t of [i.tanggal, i.tglFinal, i.tglLunas]) if (t){ months.add(t.slice(0,7)); years.add(t.slice(0,4)); }
+  for (const y in (S.chatY || {})) for (const d in S.chatY[y]){ months.add(d.slice(0,7)); years.add(d.slice(0,4)); }
   if (!S.sumP) S.sumP = today.slice(0,7);
-  const P = S.sumP, pLabel = P.length === 4 ? 'setahun ' + P : BL[+P.slice(5,7)-1] + ' ' + P.slice(0,4);
-  const sel = el('select',{id:'sumP','aria-label':'Periode',onchange:e=>{ S.sumP = e.target.value; viewSumber(app); }},
-    ...[...months].sort().reverse().map(m => el('option',{value:m,selected:P===m}, BL[+m.slice(5,7)-1] + ' ' + m.slice(0,4))),
-    ...[...years].sort().reverse().map(y => el('option',{value:y,selected:P===y}, 'Setahun ' + y)));
-  const srcOf = i => S.cust[i.cust?.id]?.sumber || i.sumber || '';
-  // penawaran and invoice count by document date; a deal (paid in full) counts in the month it was paid
-  const R = {}, row = k => R[k] ||= {lead:0, doc:0, inv:0, deal:0, omzet:0};
-  // the same figures per customer, for the customer list under the table
-  const PC = new Map(), pc = (i, k) => { const id = i.cust?.id; if (!id) return null;
-    if (!PC.has(id)) PC.set(id, {id, c:S.cust[id] || null, snap:i.cust, src:'', doc:0, deal:0, omzet:0, last:''});
-    const p = PC.get(id); if (!p.src && k) p.src = k; return p; };
-  // new leads: customers first recorded (chat or walk-in) in the period, whether or not they got a quote
-  for (const c of Object.values(S.cust)){
-    if (c.lama || !(c.dibuat || '').startsWith(P)) continue;
-    row(c.sumber || '-').lead++;
-    const p = pc({cust:{id:c.id, nama:c.nama, pt:c.pt, hp:c.hp}}, c.sumber || ''); if (p) p.lead = true;
-  }
-  for (const i of S.inv){
-    const k = srcOf(i), c = S.cust[i.cust?.id];
-    if ((i.tanggal||'').startsWith(P)){
-      const r = row(k || '-'); r.doc++;
-      if (['final','dp','lunas'].includes(i.status)) r.inv++;
-      const p = pc(i, k); if (p){ p.doc++; if (i.tanggal > p.last) p.last = i.tanggal; }
+  const P = S.sumP, mName = m => BL[+m.slice(5,7)-1] + ' ' + m.slice(0,4);
+  const pLabel = P.length === 10 ? fmtDate(P) : P.length === 7 ? mName(P) : 'setahun ' + P;
+  const setP = v => { S.sumP = v; viewSumber(app); };
+  const opt = (v, l) => el('option',{value:v,selected:P === v}, l);
+  const dayOpts = [opt(today, 'Hari ini, ' + fmtDate(today)), opt(yest, 'Kemarin, ' + fmtDate(yest))];
+  if (P.length === 10 && P !== today && P !== yest) dayOpts.push(opt(P, fmtDate(P)));
+  const sel = el('select',{id:'sumP','aria-label':'Periode',onchange:e => setP(e.target.value)},
+    ...dayOpts, ...[...months].sort().reverse().map(m => opt(m, mName(m))), ...[...years].sort().reverse().map(y => opt(y, 'Setahun ' + y)));
+  const dateInp = el('input',{type:'date',id:'sumD','aria-label':'Pilih tanggal',max:today,value:P.length === 10 ? P : '',onchange:e => { if (e.target.value) setP(e.target.value); }});
+
+  // a customer counts as "Langganan (order lagi)" once they have paid an earlier invoice in full; regulars from before the system always
+  const firstPaid = {};
+  for (const i of S.inv){ if (i.status !== 'lunas' || !i.cust?.id) continue; const t = i.tglLunas || i.tanggal || ''; if (t && (!firstPaid[i.cust.id] || t < firstPaid[i.cust.id])) firstPaid[i.cust.id] = t; }
+  const keyAt = (i, t) => { const c = S.cust[i.cust?.id], src = c?.sumber || i.sumber || '';
+    if (c?.lama || src === 'LANGGANAN LAMA' || (firstPaid[i.cust?.id] && firstPaid[i.cust.id] < t)) return 'ULANG';
+    return src || '-'; };
+  const finalT = i => ['final','dp','lunas'].includes(i.status) ? (i.tglFinal || i.tanggal || '') : '';
+  const paidT = i => i.status === 'lunas' ? (i.tglLunas || i.tanggal || '') : '';
+  // penawaran by document date, invoice by the day it was finalized, deal by the day it was paid in full; each counts people, not documents
+  const stats = pre => {
+    const R = {}, row = k => R[k] ||= {cl:{}, chat:0, pen:new Set(), inv:new Set(), deal:new Set(), omzet:0};
+    for (const y in (S.chatY || {})) for (const [d, lines] of Object.entries(S.chatY[y])){ if (!d.startsWith(pre)) continue;
+      for (const [ln, cnt] of Object.entries(lines || {})) for (const [k, v] of Object.entries(cnt || {})){ if (k[0] === '_' || !(+v)) continue; const r = row(k); r.cl[ln] = (r.cl[ln] || 0) + +v; r.chat += +v; } }
+    for (const i of S.inv){
+      if (i.status === 'batal' || !i.cust?.id) continue;
+      const id = i.cust.id, tf = finalT(i), tp = paidT(i);
+      if ((i.tanggal || '').startsWith(pre)) row(keyAt(i, i.tanggal)).pen.add(id);
+      if (tf && tf.startsWith(pre)) row(keyAt(i, tf)).inv.add(id);
+      if (tp && tp.startsWith(pre)){ const r = row(keyAt(i, tp)); r.deal.add(id); r.omzet += totals(i).total; }
     }
-    if (i.status==='lunas' && (i.tglLunas || i.tanggal || '').startsWith(P)){ const r = row(k || '-'); r.deal++; r.omzet += totals(i).total;
-      const p = pc(i, k); if (p){ p.deal++; p.omzet += totals(i).total; } }
-  }
-  const keys = Object.keys(R).filter(k => k!=='-').sort((a,b) => R[b].omzet - R[a].omzet || R[b].doc - R[a].doc);
-  if (R['-']) keys.push('-');
-  const tot = {lead:0, doc:0, inv:0, deal:0, omzet:0}; for (const k of keys) for (const f in tot) tot[f] += R[k][f];
-  const pct = (a,b) => b ? Math.round(a/b*100) + '%' : '–';
-  // clicking a source row (or Total) filters the customer list below
-  if (S.sumF && S.sumF !== '-' && !keys.includes(S.sumF) && ![...PC.values()].some(p => p.src === S.sumF)) S.sumF = '';
-  if (S.sumF === '-' && ![...PC.values()].some(p => !p.src)) S.sumF = '';
+    const T = {cl:{}, chat:0, pen:0, inv:0, deal:0, omzet:0};
+    for (const r of Object.values(R)){ for (const [ln, v] of Object.entries(r.cl)) T.cl[ln] = (T.cl[ln] || 0) + v; T.chat += r.chat; T.pen += r.pen.size; T.inv += r.inv.size; T.deal += r.deal.size; T.omzet += r.omzet; }
+    return {R, T};
+  };
+  const {R, T} = stats(P);
+  const ORDER = [...CHAT_SRC.map(x => x[0]).filter(k => k !== 'ULANG'), ...SUMBER.map(x => x[0]).filter(k => k !== 'LANGGANAN LAMA' && !CHAT_SRC.some(c => c[0] === k)), 'ULANG', '-'];
+  const keys = [...ORDER.filter(k => R[k]), ...Object.keys(R).filter(k => !ORDER.includes(k))];
+  const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '–';
+  const lines = WA_LINES.map(([ln]) => ln);
   const pickRow = k => { S.sumF = k; fSel.value = k; drawList(); listPanel.scrollIntoView({behavior:'smooth', block:'start'}); };
   const tb = el('tbody');
   for (const k of keys){ const r = R[k];
-    tb.append(el('tr',{class:'pick','data-k':k,title:'Klik untuk melihat pelanggannya',onclick:()=>pickRow(k)}, el('td',{style:'font-weight:600'}, k==='-' ? el('span',{style:'color:var(--bad)'},'Belum diisi') : sumberLabel(k)),
-      el('td',{class:'num'}, fmt(r.lead)), el('td',{class:'num'}, fmt(r.doc)), el('td',{class:'num'}, fmt(r.inv)), el('td',{class:'num',style:'font-weight:600'}, fmt(r.deal)), el('td',{class:'num'}, pct(r.deal, r.doc)),
-      el('td',{class:'num'}, fmt(r.omzet)), el('td',{class:'num'}, pct(r.omzet, tot.omzet)))); }
-  if (keys.length) tb.append(el('tr',{class:'pick','data-k':'',title:'Klik untuk melihat semua pelanggan',onclick:()=>pickRow(''),style:'font-weight:700'}, el('td',{},'Total'), el('td',{class:'num'}, fmt(tot.lead)), el('td',{class:'num'}, fmt(tot.doc)), el('td',{class:'num'}, fmt(tot.inv)), el('td',{class:'num'}, fmt(tot.deal)), el('td',{class:'num'}, pct(tot.deal, tot.doc)), el('td',{class:'num'}, fmt(tot.omzet)), el('td',{class:'num'}, tot.omzet ? '100%' : '–')));
-  const table = keys.length ? el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Sumber lead'), el('th',{class:'num'},'Lead baru'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Invoice terkirim'), el('th',{class:'num'},'Deal (lunas)'), el('th',{class:'num'},'Deal ÷ penawaran'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{class:'num'},'Porsi omzet'))), tb))
-    : el('div',{class:'empty',text:'Belum ada lead, penawaran, atau invoice di periode ini.'});
+    tb.append(el('tr',{class:'pick','data-k':k,title:'Klik untuk melihat pelanggannya',onclick:() => pickRow(k)},
+      el('td',{style:'font-weight:600'}, k === '-' ? el('span',{style:'color:var(--bad)'},'Belum diisi') : repLabel(k)),
+      ...lines.map(ln => el('td',{class:'num'}, fmt(r.cl[ln] || 0))), el('td',{class:'num',style:'font-weight:600'}, fmt(r.chat)),
+      el('td',{class:'num'}, fmt(r.pen.size)), el('td',{class:'num'}, fmt(r.inv.size)), el('td',{class:'num',style:'font-weight:600'}, fmt(r.deal.size)),
+      el('td',{class:'num'}, fmt(r.omzet)), el('td',{class:'num'}, pct(r.omzet, T.omzet)))); }
+  if (keys.length) tb.append(el('tr',{class:'pick','data-k':'',title:'Klik untuk melihat semua pelanggan',onclick:() => pickRow(''),style:'font-weight:700'}, el('td',{},'Total'),
+    ...lines.map(ln => el('td',{class:'num'}, fmt(T.cl[ln] || 0))), el('td',{class:'num'}, fmt(T.chat)), el('td',{class:'num'}, fmt(T.pen)), el('td',{class:'num'}, fmt(T.inv)), el('td',{class:'num'}, fmt(T.deal)),
+    el('td',{class:'num'}, fmt(T.omzet)), el('td',{class:'num'}, T.omzet ? '100%' : '–')));
+  const head = () => el('thead',{}, el('tr',{}, el('th',{},'Sumber lead'), ...lines.map(ln => el('th',{class:'num'},'Chat ' + ln)), el('th',{class:'num'},'Total chat'),
+    el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Invoice'), el('th',{class:'num'},'Deal'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{class:'num'},'Porsi omzet')));
+  const table = keys.length ? el('div',{class:'tablewrap'}, el('table',{}, head(), tb)) : el('div',{class:'empty',text:'Belum ada chat, penawaran, atau invoice di periode ini.'});
+
+  // per day (month view) or per month (year view)
+  let byUnit = null;
+  if (P.length !== 10){
+    const units = P.length === 7 ? Array.from({length:31}, (_, d) => P + '-' + String(d + 1).padStart(2,'0')).filter(d => d <= today && d.slice(0,7) === P && !isNaN(Date.parse(d)))
+                                 : Array.from({length:12}, (_, m) => P + '-' + String(m + 1).padStart(2,'0')).filter(m => m <= today.slice(0,7));
+    const ub = el('tbody');
+    for (const u of units.reverse()){ const {T:t} = stats(u); if (!t.chat && !t.pen && !t.inv && !t.deal) continue;
+      ub.append(el('tr',{class:'pick',title:'Klik untuk melihat rinciannya',onclick:() => setP(u)}, el('td',{}, u.length === 10 ? fmtDate(u) : mName(u)),
+        el('td',{class:'num'}, fmt(t.chat)), el('td',{class:'num'}, fmt(t.pen)), el('td',{class:'num'}, fmt(t.inv)), el('td',{class:'num',style:'font-weight:600'}, fmt(t.deal)), el('td',{class:'num'}, fmt(t.omzet)))); }
+    byUnit = el('div',{class:'panel stack'}, el('h3',{}, (P.length === 7 ? 'Per hari · ' : 'Per bulan · ') + pLabel),
+      ub.children.length ? el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{}, P.length === 7 ? 'Tanggal' : 'Bulan'), el('th',{class:'num'},'Chat'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Invoice'), el('th',{class:'num'},'Deal'), el('th',{class:'num'},'Omzet deal (Rp)'))), ub))
+        : el('div',{class:'empty',text:'Belum ada data.'}));
+  }
+
+  // deals in the period, with how long the customer took to pay after the invoice
+  const deals = S.inv.filter(i => i.status === 'lunas' && paidT(i).startsWith(P)).sort((a, b) => paidT(b).localeCompare(paidT(a)));
+  const dayDiff = (a, b) => a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 864e5) : null;
+  const db_ = el('tbody');
+  for (const i of deals.slice(0,100)){ const lama = dayDiff(finalT(i) || i.tanggal, paidT(i));
+    db_.append(el('tr',{class:'pick',title:'Buka invoice',onclick:() => { S.tab = 'invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id); }},
+      el('td',{class:'mono small'}, docNo(i)), el('td',{}, i.cust?.nama || '–'), el('td',{}, repLabel(keyAt(i, paidT(i)))),
+      el('td',{class:'small'}, fmtDate(i.tanggal)), el('td',{class:'small'}, finalT(i) ? fmtDate(finalT(i)) : '–'), el('td',{class:'small'}, fmtDate(paidT(i))),
+      el('td',{class:'num'}, lama == null ? '–' : lama + ' hari'), el('td',{class:'num'}, fmt(totals(i).total)))); }
+  const dealPanel = el('div',{class:'panel stack'}, el('h3',{}, `Deal · ${pLabel} (${fmt(deals.length)} invoice lunas)`),
+    deals.length ? el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'No'), el('th',{},'Pelanggan'), el('th',{},'Sumber'), el('th',{},'Penawaran'), el('th',{},'Invoice'), el('th',{},'Lunas'), el('th',{class:'num'},'Invoice → lunas'), el('th',{class:'num'},'Total (Rp)'))), db_))
+      : el('div',{class:'empty',text:'Belum ada invoice lunas di periode ini.'}),
+    deals.length > 100 ? el('div',{class:'small muted'},'Tampil 100 terbaru.') : null);
+
   const allC = Object.values(S.cust), withS = allC.filter(c => c.sumber).length;
   const report = el('div',{class:'panel stack'},
-    el('div',{class:'spread'}, el('h3',{},'Sumber lead · ' + pLabel), sel),
+    el('div',{class:'spread',style:'gap:8px;flex-wrap:wrap'}, el('h3',{},'Sumber lead · ' + pLabel), el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, sel, dateInp)),
     table,
-    el('div',{class:'small muted'}, 'Lead baru = pelanggan baru yang dicatat di periode ini menurut tanggal pertama chat atau datang, baik yang sudah dibuatkan penawaran maupun yang baru chat (dicatat lewat tab Pelanggan). Penawaran = semua dokumen yang dibuat, menurut tanggal dokumen. Invoice terkirim = sudah di-Finalkan (Terkirim, DP, atau Lunas). Deal = invoice yang sudah Lunas, dihitung di bulan pelunasannya; omzet deal dari invoice itu. Penjualan langsung di Tokopedia/Shopee tidak termasuk.' + (S.inv.length >= 1000 ? ' Hanya 1.000 dokumen terbaru yang dimuat.' : '')),
-    el('div',{class:'notice n-warn small'}, 'Deal hanya terhitung kalau invoicenya ditandai Lunas. Tandai lunas setiap kali pembayaran penuh masuk.'),
+    el('div',{class:'small muted'}, 'Chat = orang baru yang chat, diisi admin di tab Chat masuk. Penawaran, Invoice, dan Deal dihitung per orang: penawaran menurut tanggal dokumen, invoice menurut tanggal difinalkan, deal menurut tanggal lunas. Invoice lama yang baru dibayar tetap terhitung sebagai deal di hari pelunasannya. Langganan (order lagi) = pelanggan yang sudah pernah lunas sebelumnya, atau langganan sejak sebelum sistem. Penjualan langsung di Tokopedia/Shopee tidak termasuk.' + (S.inv.length >= 1000 ? ' Hanya 1.000 dokumen terbaru yang dimuat.' : '')),
+    el('div',{class:'notice n-warn small'}, 'Deal hanya terhitung kalau invoicenya ditandai Lunas di sini, termasuk invoice lama yang baru dibayar. Setiap kali mencatat penjualan di Excel, tandai juga Lunas di sistem.'),
     el('div',{class:'small'}, `${fmt(withS)} dari ${fmt(allC.length)} pelanggan di sistem sudah punya sumber lead.`));
-  // customer list: pick a source, search by name / company / phone (any format), fix data with Ubah
-  const srcKeys = [...new Set([...keys.filter(k => k !== '-'), ...[...PC.values()].map(p => p.src).filter(Boolean)])];
-  const nKosong = [...PC.values()].filter(p => !p.src).length;
-  const fSel = el('select',{id:'sumF','aria-label':'Sumber lead',onchange:e=>{ S.sumF = e.target.value; drawList(); }},
+
+  // customer list: people with a quote, invoice or payment in the period; pick a source, search, fix data with Ubah
+  const PC = new Map();
+  for (const i of S.inv){
+    if (i.status === 'batal' || !i.cust?.id) continue;
+    const tp = paidT(i), on = [(i.tanggal || '').startsWith(P) && i.tanggal, finalT(i).startsWith(P) && finalT(i), tp.startsWith(P) && tp].filter(Boolean);
+    if (!on.length) continue;
+    const id = i.cust.id;
+    if (!PC.has(id)) PC.set(id, {id, c:S.cust[id] || null, snap:i.cust, key:keyAt(i, on[on.length - 1]), doc:0, deal:0, omzet:0, last:''});
+    const p = PC.get(id);
+    if ((i.tanggal || '').startsWith(P)){ p.doc++; if (i.tanggal > p.last) p.last = i.tanggal; }
+    if (tp.startsWith(P)){ p.deal++; p.omzet += totals(i).total; }
+  }
+  if (S.sumF && ![...PC.values()].some(p => p.key === S.sumF)) S.sumF = '';
+  const listKeys = [...ORDER.filter(k => [...PC.values()].some(p => p.key === k)), ...[...new Set([...PC.values()].map(p => p.key))].filter(k => !ORDER.includes(k))];
+  const nKosong = [...PC.values()].filter(p => p.key === '-').length;
+  const fSel = el('select',{id:'sumF','aria-label':'Sumber lead',onchange:e => { S.sumF = e.target.value; drawList(); }},
     el('option',{value:'',selected:!S.sumF},'Semua sumber'),
-    ...srcKeys.map(k => el('option',{value:k,selected:S.sumF===k}, sumberLabel(k))),
-    nKosong ? el('option',{value:'-',selected:S.sumF==='-'}, `Belum diisi (${fmt(nKosong)})`) : null);
-  const qInp = el('input',{type:'search',id:'sumQ',placeholder:'Cari nama, perusahaan, atau nomor HP…',value:S.sumQ||'',oninput:e=>{ S.sumQ = e.target.value; drawList(); }});
+    ...listKeys.map(k => el('option',{value:k,selected:S.sumF === k}, k === '-' ? `Belum diisi (${fmt(nKosong)})` : repLabel(k))));
+  const qInp = el('input',{type:'search',id:'sumQ',placeholder:'Cari nama, perusahaan, atau nomor HP…',value:S.sumQ || '',style:'width:100%',oninput:e => { S.sumQ = e.target.value; drawList(); }});
   const cnt = el('span',{class:'small muted'}), listBox = el('div',{class:'stack',style:'gap:6px'});
   const drawList = () => {
-    for (const tr of tb.querySelectorAll('tr[data-k]')) tr.classList.toggle('sel', (S.sumF||'') === tr.dataset.k && !!S.sumF);
+    for (const tr of tb.querySelectorAll('tr[data-k]')) tr.classList.toggle('sel', !!S.sumF && S.sumF === tr.dataset.k);
     const words = norm(S.sumQ).split(/\s+/).filter(Boolean), hq = hpQuery(S.sumQ);
     let rows = [...PC.values()];
-    if (S.sumF) rows = rows.filter(p => (p.src || '-') === S.sumF);
-    if (words.length) rows = rows.filter(p => { const c = p.c || p.snap || {}; const s = norm(`${c.nama} ${c.pt||''} ${c.hp||''}`); return words.every(w => s.includes(w)) || (hq && normHp(c.hp).includes(hq)); });
-    rows.sort((a,b) => b.omzet - a.omzet || b.doc - a.doc || (b.c?.dibuat || b.last).localeCompare(a.c?.dibuat || a.last));
+    if (S.sumF) rows = rows.filter(p => p.key === S.sumF);
+    if (words.length) rows = rows.filter(p => { const c = p.c || p.snap || {}; const s = norm(`${c.nama} ${c.pt || ''} ${c.hp || ''}`); return words.every(w => s.includes(w)) || (hq && normHp(c.hp).includes(hq)); });
+    rows.sort((a, b) => b.omzet - a.omzet || b.last.localeCompare(a.last));
     cnt.textContent = `${fmt(rows.length)} pelanggan`;
     if (!rows.length){ listBox.replaceChildren(el('div',{class:'empty',text: PC.size ? 'Tidak ada pelanggan yang cocok.' : 'Belum ada pelanggan di periode ini.'})); return; }
     const body = el('tbody');
-    for (const p of rows.slice(0,200)){ const c = p.c || p.snap || {};
+    for (const p of rows.slice(0,200)){ const c = p.c || p.snap || {}, src = p.c?.sumber || '';
       body.append(el('tr',{},
         el('td',{}, el('b',{}, c.nama || '–'), c.pt ? el('div',{class:'small muted'}, c.pt) : null),
         el('td',{class:'mono small',style:'white-space:nowrap'}, c.hp || (p.c?.tanpaHp ? 'tanpa nomor' : '–')),
-        el('td',{class:'small',style:'white-space:nowrap'}, p.c?.dibuat ? fmtDate(p.c.dibuat) : '–'),
-        el('td',{}, p.src ? sumberLabel(p.src) + (p.c?.sumberKet ? ` (${p.c.sumberKet})` : '') : el('span',{style:'color:var(--bad)'},'Belum diisi')),
+        el('td',{}, src ? sumberLabel(src) + (p.c?.sumberKet ? ` (${p.c.sumberKet})` : '') : p.c?.lama ? 'Langganan sebelum sistem' : el('span',{style:'color:var(--bad)'},'Belum diisi'),
+          p.key === 'ULANG' && src !== 'LANGGANAN LAMA' ? el('div',{class:'small muted'},'order lagi') : null),
         el('td',{class:'num'}, fmt(p.doc)), el('td',{class:'num'}, fmt(p.deal)), el('td',{class:'num'}, fmt(p.omzet)),
         el('td',{style:'white-space:nowrap;text-align:right'},
-          p.c ? el('button',{class:'b',type:'button',onclick:()=>custDialog(p.c,'',()=>viewSumber(app))}, p.src ? 'Ubah' : 'Isi sumber') : null, ' ',
-          p.c ? el('button',{class:'b ghost',type:'button',title:'Buka di tab Pelanggan',onclick:()=>{ S.tab='pelanggan'; S.custSel=p.id; S.custQ=''; render(); renderTabs(); }},'Lihat') : null)));
+          p.c ? el('button',{class:'b',type:'button',onclick:() => custDialog(p.c,'',() => viewSumber(app))}, src ? 'Ubah' : 'Isi sumber') : null, ' ',
+          p.c ? el('button',{class:'b ghost',type:'button',title:'Buka di tab Pelanggan',onclick:() => { S.tab = 'pelanggan'; S.custSel = p.id; S.custQ = ''; render(); renderTabs(); }},'Lihat') : null)));
     }
-    listBox.replaceChildren(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Pelanggan'), el('th',{},'HP'), el('th',{},'Pertama chat'), el('th',{},'Sumber lead'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Deal (lunas)'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{}))), body)));
+    listBox.replaceChildren(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Pelanggan'), el('th',{},'HP'), el('th',{},'Sumber lead'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Deal (lunas)'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{}))), body)));
     if (rows.length > 200) listBox.append(el('div',{class:'small muted'},'Tampil 200 teratas. Persempit pencarian.'));
   };
   const listPanel = el('div',{class:'panel stack',id:'sumList'},
     el('div',{class:'spread'}, el('h3',{},'Pelanggan · ' + pLabel), cnt),
     nKosong ? el('div',{class:'notice n-warn small row',style:'gap:8px;flex-wrap:wrap'}, `${fmt(nKosong)} pelanggan di periode ini belum punya sumber lead.`,
-      el('button',{class:'b',type:'button',onclick:()=>pickRow('-')},'Tampilkan')) : null,
+      el('button',{class:'b',type:'button',onclick:() => pickRow('-')},'Tampilkan')) : null,
     el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, fSel, el('div',{style:'flex:1;min-width:200px'}, qInp)),
     el('div',{class:'small muted'},'Klik baris di tabel atas untuk melihat pelanggan dari sumber itu. Klik Ubah untuk memperbaiki nama, nomor HP, atau sumber lead.'),
     listBox);
-  qInp.style.width = '100%';
   drawList();
-  const parts = [el('h2',{},'Sumber lead'), report, listPanel];
-  parts.push(sumberImportPanel(app));
-  app.replaceChildren(el('div',{class:'stack'}, ...parts));
+  app.replaceChildren(el('div',{class:'stack'}, el('h2',{},'Sumber lead'), report, byUnit, dealPanel, listPanel, sumberImportPanel(app)));
 }
 // paste from the lead sheet (NO TELP … SUMBER [… CATATAN]); matched to customers by phone number.
 // The change goes through "Update data dari Claude", so it is previewed first and can be undone.
@@ -2613,7 +2734,7 @@ function resetPanel(){
   btn.onclick = () => {
     if (RS.busy) return;
     if (inp.value.trim().toUpperCase() !== 'HAPUS'){ toast('Ketik HAPUS dulu di kotak sebelah tombol.'); inp.focus(); return; }
-    confirmBox('Hapus semua penawaran, invoice, dan pelanggan?', `Semua penawaran/invoice dan ${fmt(Object.keys(S.cust).length)} pelanggan akan dihapus. Cadangan semua data diunduh dulu; kalau cadangan gagal, tidak ada yang dihapus.`, 'Hapus semuanya', async () => {
+    confirmBox('Hapus semua penawaran, invoice, dan pelanggan?', `Semua penawaran/invoice, ${fmt(Object.keys(S.cust).length)} pelanggan, dan jumlah chat masuk akan dihapus. Cadangan semua data diunduh dulu; kalau cadangan gagal, tidak ada yang dihapus.`, 'Hapus semuanya', async () => {
       RS.busy = true; btn.disabled = true; inp.disabled = true;
       const file = `sistem-bcc-cadangan-sebelum-data-baru-${new Date().toLocaleDateString('sv')}.json`;
       let backedUp = false;
@@ -2639,7 +2760,7 @@ function resetPanel(){
   };
   btn.id = 'rs-btn';
   return el('div',{class:'panel stack'}, el('h3',{},'Mulai data baru (khusus pemilik)'),
-    el('div',{class:'small muted'},'Menghapus SEMUA penawaran, invoice, catatan izin, dan pelanggan, supaya sistem mulai kosong (misalnya awal tahun). Yang tetap ada: produk, modal dan harga, nama jual, foto, stok dan catatan stok, pengaturan toko, dan akun staf. Nomor invoice tetap mulai dari 0001 setiap bulan.'),
+    el('div',{class:'small muted'},'Menghapus SEMUA penawaran, invoice, catatan izin, pelanggan, dan jumlah chat masuk, supaya sistem mulai kosong (misalnya awal tahun). Yang tetap ada: produk, modal dan harga, nama jual, foto, stok dan catatan stok, pengaturan toko, dan akun staf. Nomor invoice tetap mulai dari 0001 setiap bulan.'),
     el('div',{class:'notice n-warn small'},'Tidak bisa dibatalkan dari dalam sistem. Cadangan semua data diunduh otomatis dulu; simpan file itu, karena hanya file itu yang bisa mengembalikan data. Jalankan saat tidak ada staf yang sedang membuat penawaran atau invoice.'),
     el('div',{class:'row',style:'flex-wrap:wrap'}, inp, btn), prog);
 }
