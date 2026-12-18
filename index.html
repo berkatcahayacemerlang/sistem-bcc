@@ -275,12 +275,14 @@ const ceilTo = (x,r) => Math.ceil(x/r - 1e-9)*r;
 const STATUS = {draft:'Draft', izin:'Menunggu izin', final:'Terkirim', dp:'DP', lunas:'Lunas', batal:'Batal'};
 // lead source: where a customer FIRST came from. Stored once on the customer; repeat orders keep it.
 // Codes match the LEAD/SUMBER column of the sales sheet.
-const SUMBER = [['WEBSITE','Website (bukan dari iklan / tidak tahu)'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],['TIKTOK','TikTok'],['INSTAGRAM','Instagram'],
+const SUMBER = [['WEBSITE','Website (bukan dari iklan / tidak tahu)'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
   ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sebelum 2026)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
-const sumberLabel = k => (SUMBER.find(x => x[0] === k) || [k, k])[1];
+// no longer offered, kept only so a customer saved with one of these still shows a readable name
+const SUMBER_LAMA = [['TIKTOK','TikTok'],['INSTAGRAM','Instagram']];
+const sumberLabel = k => (SUMBER.find(x => x[0] === k) || SUMBER_LAMA.find(x => x[0] === k) || [k, k])[1];
 // "Chat masuk": new chats per day, per store WhatsApp number and source. ULANG = a past buyer asking for a new order.
 const WA_LINES = [['0878','0878 (HP toko)'],['0852','0852']];
-const CHAT_SRC = [['GOOGLE ADS','Iklan Google'],['WEBSITE','Website'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],['TIKTOK','TikTok'],['INSTAGRAM','Instagram'],
+const CHAT_SRC = [['GOOGLE ADS','Iklan Google'],['WEBSITE','Website'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
   ['REKOMENDASI CUSTOMER','Rekomendasi'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu'],['ULANG','Langganan (order lagi)']];
 const repLabel = k => (CHAT_SRC.find(x => x[0] === k) || [k, sumberLabel(k)])[1];
 const chatDoc = y => 'meta/chat-' + y;
@@ -291,7 +293,8 @@ const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d
 const sumberCode = s => { const u = String(s||'').trim().toUpperCase(); return SUMBER.some(x => x[0] === u) ? u : ''; };
 function sumberSelect(value, onChange, disabled, id){
   return el('select',{id, disabled, onchange:e=>onChange(e.target.value)},
-    el('option',{value:'', selected:!value}, '— pilih —'), ...SUMBER.map(([k,l]) => el('option',{value:k, selected:value===k}, l)));
+    el('option',{value:'', selected:!value}, '— pilih —'), ...SUMBER.map(([k,l]) => el('option',{value:k, selected:value===k}, l)),
+    ...SUMBER_LAMA.filter(([k]) => value === k).map(([k,l]) => el('option',{value:k, selected:true}, l)));
 }
 function custSumber(d){ const c = d?.cust?.id ? S.cust[d.cust.id] : null; return c?.sumber || ''; }
 const normHp = s => { let h = String(s||'').replace(/\D/g,''); if (h.startsWith('0')) h = '62' + h.slice(1); if (h.startsWith('8')) h = '62' + h; return h; };
