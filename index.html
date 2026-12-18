@@ -285,6 +285,8 @@ const CHAT_SRC = [['GOOGLE ADS','Iklan Google'],['WEBSITE','Website'],['TOKOPEDI
 const repLabel = k => (CHAT_SRC.find(x => x[0] === k) || [k, sumberLabel(k)])[1];
 const chatDoc = y => 'meta/chat-' + y;
 const chatDay = d => S.chatY?.[d.slice(0,4)]?.[d] || {};
+const monthDays = ym => Array.from({length:new Date(+ym.slice(0,4), +ym.slice(5,7), 0).getDate()}, (_, i) => ym + '-' + String(i + 1).padStart(2,'0'));
+const BULAN = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); };
 const sumberCode = s => { const u = String(s||'').trim().toUpperCase(); return SUMBER.some(x => x[0] === u) ? u : ''; };
 function sumberSelect(value, onChange, disabled, id){
@@ -1986,16 +1988,39 @@ function viewChat(app){
     rows,
     el('div',{class:'spread',style:'border-top:1px solid var(--line);padding-top:10px;gap:8px'}, el('div',{class:'stack',style:'gap:0'}, total, status), save));
   sync();
-  // last 14 days, both numbers
-  const tb = el('tbody'), sum = o => CHAT_SRC.reduce((a, [k]) => a + (+o?.[k] || 0), 0);
-  for (let i = 0; i < 14; i++){
-    const d = addDays(today, -i), day = chatDay(d), per = WA_LINES.map(([ln]) => day[ln]);
-    tb.append(el('tr',{class:'pick' + (d === S.chatD ? ' sel' : ''),onclick:() => go(() => { S.chatD = d; })},
-      el('td',{}, fmtDate(d)), ...per.map(o => el('td',{class:'num'}, o ? fmt(sum(o)) : el('span',{class:'muted'},'–'))), el('td',{class:'num',style:'font-weight:600'}, fmt(per.reduce((a, o) => a + sum(o), 0)))));
+  // recap: per source for both numbers together or one number, or per number; last 14 days or a whole month
+  S.chatView ||= 'gab'; S.chatPer ||= '14';
+  const months = new Set([today.slice(0,7)]);
+  for (const y in (S.chatY || {})) for (const d in S.chatY[y]) months.add(d.slice(0,7));
+  const opt = (cur, v, l) => el('option',{value:v,selected:cur === v}, l);
+  const viewSel = el('select',{id:'chatView','aria-label':'Tampilan rekap',onchange:e => { S.chatView = e.target.value; viewChat(app); }},
+    opt(S.chatView,'gab','Per sumber · gabungan ' + WA_LINES.map(x => x[0]).join(' + ')), ...WA_LINES.map(([ln]) => opt(S.chatView, ln, 'Per sumber · WA ' + ln)), opt(S.chatView,'nomor','Per nomor WA'));
+  const perSel = el('select',{id:'chatPer','aria-label':'Periode rekap',onchange:e => { S.chatPer = e.target.value; viewChat(app); }},
+    opt(S.chatPer,'14','14 hari terakhir'), ...[...months].sort().reverse().map(m => opt(S.chatPer, m, BULAN[+m.slice(5,7)-1] + ' ' + m.slice(0,4))));
+  const days = S.chatPer === '14' ? Array.from({length:14}, (_, i) => addDays(today, -i)) : monthDays(S.chatPer).filter(d => d <= today).reverse();
+  const nOf = (d, ln, k) => +chatDay(d)[ln]?.[k] || 0;
+  const lines = WA_LINES.map(x => x[0]);
+  let cols;   // [label, (day) => number]
+  if (S.chatView === 'nomor') cols = lines.map(ln => ['WA ' + ln, d => CHAT_SRC.reduce((a, [k]) => a + nOf(d, ln, k), 0)]);
+  else {
+    const use = S.chatView === 'gab' ? lines : [S.chatView];
+    const per = k => d => use.reduce((a, ln) => a + nOf(d, ln, k), 0);
+    cols = CHAT_SRC.filter(([k]) => days.some(d => per(k)(d))).map(([k, l]) => [l.replace(' (order lagi)',''), per(k)]);
   }
-  const recent = el('div',{class:'panel stack'}, el('h3',{},'14 hari terakhir'),
-    el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Tanggal'), ...WA_LINES.map(([ln]) => el('th',{class:'num'},'WA ' + ln)), el('th',{class:'num'},'Total'))), tb)),
-    el('div',{class:'small muted'},'Klik tanggal untuk mengisi atau mengubahnya.'));
+  const rowTotal = d => cols.reduce((a, [, f]) => a + f(d), 0);
+  const tb = el('tbody');
+  tb.append(el('tr',{style:'font-weight:700;background:var(--sunk)'}, el('td',{}, 'Total'),
+    ...cols.map(([, f]) => el('td',{class:'num'}, fmt(days.reduce((a, d) => a + f(d), 0)))), el('td',{class:'num'}, fmt(days.reduce((a, d) => a + rowTotal(d), 0)))));
+  for (const d of days){
+    const t = rowTotal(d);
+    tb.append(el('tr',{class:'pick' + (d === S.chatD ? ' sel' : ''),title:'Klik untuk mengisi atau mengubah tanggal ini',onclick:() => go(() => { S.chatD = d; if (lines.includes(S.chatView)) S.chatL = S.chatView; })},
+      el('td',{style:'white-space:nowrap'}, fmtDate(d)), ...cols.map(([, f]) => { const v = f(d); return el('td',{class:'num'}, v ? fmt(v) : el('span',{class:'muted'},'–')); }),
+      el('td',{class:'num',style:'font-weight:600'}, t ? fmt(t) : el('span',{class:'muted'},'–'))));
+  }
+  const recent = el('div',{class:'panel stack'},
+    el('div',{class:'spread',style:'gap:8px;flex-wrap:wrap'}, el('h3',{},'Rekap chat'), el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, viewSel, perSel)),
+    el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Tanggal'), ...cols.map(([l]) => el('th',{class:'num'}, l)), el('th',{class:'num'},'Total'))), tb)),
+    el('div',{class:'small muted'}, (S.chatView === 'nomor' ? '' : 'Kolom sumber yang belum pernah diisi di periode ini disembunyikan. ') + 'Klik tanggal untuk mengisi atau mengubahnya.'));
   const guide = el('div',{class:'panel stack small'}, el('h3',{},'Cara menghitung'),
     el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'},
       el('li',{},'Hitung orang yang baru pertama kali chat (tidak ada riwayat chat sebelumnya). Satu orang dihitung satu kali.'),
@@ -2076,7 +2101,7 @@ function viewSumber(app){
   // per day (month view) or per month (year view)
   let byUnit = null;
   if (P.length !== 10){
-    const units = P.length === 7 ? Array.from({length:31}, (_, d) => P + '-' + String(d + 1).padStart(2,'0')).filter(d => d <= today && d.slice(0,7) === P && !isNaN(Date.parse(d)))
+    const units = P.length === 7 ? monthDays(P).filter(d => d <= today)
                                  : Array.from({length:12}, (_, m) => P + '-' + String(m + 1).padStart(2,'0')).filter(m => m <= today.slice(0,7));
     const ub = el('tbody');
     for (const u of units.reverse()){ const {T:t} = stats(u); if (!t.chat && !t.pen && !t.inv && !t.deal) continue;
