@@ -2005,9 +2005,10 @@ function viewSop(app){
       ol(['Saat membalas chat baru yang tanpa template (cuma "halo" atau "siang"), tanya dulu: ', b('"Boleh tahu Kakak dapat nomor BCC dari mana?"')],
          ['Pelanggan minta harga resmi: ', b('buat penawaran di sistem'), ' (lihat bagian 3).'],
          ['Uang masuk: ', b('isi DP atau klik Tandai lunas hari itu juga'), '.'],
-         ['Akhir hari, sekitar 10 menit: ', b('isi tab Chat masuk'), ' untuk nomor WA yang kamu pegang (lihat bagian 2).'],
+         ['Jam 17.30: ', b('isi tab Chat masuk'), ' untuk nomor WA yang kamu pegang (lihat bagian 2).'],
          ['Setiap Senin pagi: buka tab Invoice, pilih filter ', b('Terkirim'), ' lalu ', b('DP'), ', dan follow up yang belum bayar.'])),
     panel('2. Mengisi Chat masuk',
+      el('div',{}, b('Batas hari: jam 17.30.'), ' Chat yang masuk dari jam 17.30 kemarin sampai sebelum 17.30 hari ini dihitung untuk hari ini. Chat setelah 17.30, saat lembur, malam, atau hari libur dihitung di hari kerja berikutnya.'),
       ol('Buka tab Chat masuk, pilih tanggal dan nomor WA.',
          'Hitung orang yang chat hari itu, per sumber (lihat patokan di bagian 5), lalu isi angkanya.',
          'Klik Simpan. Kalau salah, klik tanggalnya di Rekap chat, ubah angkanya, lalu Simpan lagi.'),
@@ -2127,7 +2128,8 @@ function viewChat(app){
     el('div',{class:'small muted'}, (S.chatView === 'nomor' ? '' : 'Kolom sumber yang belum pernah diisi di periode ini disembunyikan. ') + 'Klik tanggal untuk mengisi atau mengubahnya.'));
   const li = (...xs) => el('ul',{style:'margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px'}, ...xs.map(x => el('li',{}, x)));
   const guide = el('div',{class:'panel stack small'}, el('h3',{},'Cara menghitung'),
-    li('Hitung orang, bukan pesan. Satu pertanyaan pembelian dihitung satu kali, di hari pertama dia bertanya.',
+    li('Isi jam 17.30. Chat setelah 17.30, saat lembur, malam, atau hari libur dihitung di hari kerja berikutnya.',
+       'Hitung orang, bukan pesan. Satu pertanyaan pembelian dihitung satu kali, di hari pertama dia bertanya.',
        'Orang baru yang pertama kali chat: masukkan sesuai sumbernya.',
        'Pelanggan yang sudah pernah beli dan menanyakan barang atau harga untuk kebutuhan baru: "Langganan (order lagi)", walaupun akhirnya tidak jadi order. Mulai 2027, pelanggan dari 2026 juga masuk sini.',
        'Tidak dihitung: lanjutan obrolan hari sebelumnya, follow up pembayaran, tanya resi, garansi atau komplain, dan orang yang pernah chat tapi belum pernah beli lalu chat lagi.'),
