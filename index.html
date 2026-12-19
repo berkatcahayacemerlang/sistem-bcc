@@ -923,17 +923,21 @@ async function saveInvoice(target){
 async function persist(quiet){
   const d = S.draft; const now = new Date().toISOString();
   try{
+    // the saved version before this edit: today's date only goes on an invoice that is finalized or paid now;
+    // one that was already final/paid before these dates existed keeps its document date, which the lead report already uses
+    const prev = d.id ? (S.inv.find(x => x.id === d.id) || null) : null;
+    const wasFinal = prev ? ['final','dp','lunas'].includes(prev.status) : !!d.no, wasLunas = prev ? prev.status === 'lunas' : false;
     if (!d.id){ d.id = rid('i'); d.noSph = await nextSphNo(); d.createdAt = now; d.dibuatOleh = S.uid||null; }
     if (!d.no && ['final','dp','lunas'].includes(d.status)) d.no = await nextInvoiceNo();
     // the day the invoice was sent (finalized); the lead report counts invoices on this day
-    if (['final','dp','lunas'].includes(d.status) && !d.tglFinal) d.tglFinal = todayISO();
+    if (['final','dp','lunas'].includes(d.status) && !d.tglFinal) d.tglFinal = wasFinal ? (d.tanggal || todayISO()) : todayISO();
     d.updatedAt = now;
     // the document keeps a copy of the customer's lead source; a source picked here goes onto the customer after saving
     const c = d.cust?.id ? S.cust[d.cust.id] : null, newSumber = !c?.sumber && d.sumber ? d.sumber : '';
     if (c?.sumber){ d.sumber = c.sumber; if (c.sumberKet) d.sumberKet = c.sumberKet; else delete d.sumberKet; }
     const t = totals(d); if (t.bayar>0 && t.sisa>0 && d.status==='final') d.status='dp'; if (t.total>0 && t.sisa===0 && ['final','dp'].includes(d.status)) d.status='lunas';
     // a deal counts in the month it was paid in full
-    if (d.status==='lunas'){ if (!d.tglLunas) d.tglLunas = todayISO(); } else delete d.tglLunas;
+    if (d.status==='lunas'){ if (!d.tglLunas) d.tglLunas = wasLunas ? (d.tanggal || todayISO()) : todayISO(); } else delete d.tglLunas;
     const body = {...d}; delete body.id; body.total = t.total; body.perluIzin = invNeedsApproval(d);
     await S.db.doc('invoices/'+d.id).set(body);
     if (S.owner && invNeedsApproval(d)) await S.db.doc('approvals/'+d.id).set({key:approvalKey(d), at:now, by:S.uid||null});
@@ -2496,7 +2500,7 @@ function viewApprovals(app){
     box.append(el('div',{class:'panel stack'},
       el('div',{class:'spread'}, el('div',{}, el('h3',{}, i.cust?.nama||'–'), el('div',{class:'small muted'}, el('span',{class:'mono'},docNo(i)), ` · ${fmtDate(i.tanggal)} · total ${rp(t.total)}` + (totMg!=null?` · margin barang ${(totMg*100).toFixed(1)}%`:''))),
         el('div',{class:'row'}, el('button',{class:'b',type:'button',onclick:async()=>{ await S.db.doc('invoices/'+i.id).update({status:'draft', updatedAt:new Date().toISOString()}); toast('Dikembalikan ke draft.'); }},'Tolak, kembalikan ke draft'),
-          el('button',{class:'b primary',type:'button',onclick:async()=>{ const now=new Date().toISOString(); await S.db.doc('approvals/'+i.id).set({key:approvalKey(i), at:now, by:S.uid||null}); await S.db.doc('invoices/'+i.id).update({status:(+i.dibayar||0)>0?'dp':'final', updatedAt:now, no: i.no || await nextInvoiceNo()}); toast('Disetujui.'); }},'Setujui'))),
+          el('button',{class:'b primary',type:'button',onclick:async()=>{ const now=new Date().toISOString(); await S.db.doc('approvals/'+i.id).set({key:approvalKey(i), at:now, by:S.uid||null}); await S.db.doc('invoices/'+i.id).update({status:(+i.dibayar||0)>0?'dp':'final', updatedAt:now, no: i.no || await nextInvoiceNo(), tglFinal: i.tglFinal || todayISO()}); toast('Disetujui.'); }},'Setujui'))),
       el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Barang'), el('th',{class:'num'},'Qty'), el('th',{class:'num'},'Harga'), el('th',{class:'num'},'Batas tanpa izin'), el('th',{class:'num'},'Batas tier'), el('th',{class:'num'},'Margin'), el('th',{},'Status'))), tb)),
       i.catatan ? el('div',{class:'small muted'}, 'Catatan: ', i.catatan) : null));
   }
