@@ -275,7 +275,7 @@ const ceilTo = (x,r) => Math.ceil(x/r - 1e-9)*r;
 const STATUS = {draft:'Draft', izin:'Menunggu izin', final:'Terkirim', dp:'DP', lunas:'Lunas', batal:'Batal'};
 // lead source: where a customer FIRST came from. Stored once on the customer; repeat orders keep it.
 // Codes match the LEAD/SUMBER column of the sales sheet.
-const SUMBER = [['WEBSITE','Website (bukan dari iklan / tidak tahu)'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
+const SUMBER = [['WEBSITE','Website'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
   ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sudah pernah beli sebelumnya)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
 // no longer offered, kept only so a customer saved with one of these still shows a readable name
 const SUMBER_LAMA = [['TIKTOK','TikTok'],['INSTAGRAM','Instagram']];
