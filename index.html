@@ -166,6 +166,8 @@ button.b.mini{padding:2px 7px;font-size:12px}
   .only-narrow{display:inline-flex}
   .grid2.inv-editing > #invLeft{display:none}
   .grid2.inv-grid:not(.inv-editing) > #invRight{display:none}
+  .grid2.cust-sel > #custLeft{display:none}
+  .grid2.cust-grid:not(.cust-sel) > #custRight{display:none}
   input,select,textarea,.f input,.f select,.f textarea{font-size:16px}
 }
 @media (max-width:640px){
@@ -1891,7 +1893,8 @@ function stokRiwayat(body){
 
 // ---------- CUSTOMERS
 function viewCustomers(app){
-  if (!app.querySelector('#custLeft')) app.replaceChildren(el('div',{class:'grid2'}, el('div',{class:'stack',id:'custLeft'}), el('div',{id:'custRight'})));
+  // on phones the list and the chosen customer take turns, like the invoice tab
+  if (!app.querySelector('#custLeft')) app.replaceChildren(el('div',{class:'grid2 cust-grid',id:'custGrid'}, el('div',{class:'stack',id:'custLeft'}), el('div',{id:'custRight'})));
   renderCustList(); renderCustDetail();
 }
 function renderCustList(){
@@ -1904,7 +1907,7 @@ function renderCustList(){
   rows.sort((a,b)=> lastBuy(b).localeCompare(lastBuy(a)));
   const list = el('div',{class:'list'});
   if (!rows.length) list.append(el('div',{class:'empty', text: Object.keys(S.cust).length ? 'Tidak ada pelanggan yang cocok.' : 'Belum ada pelanggan.'}));
-  for (const c of rows.slice(0,150)) list.append(el('button',{class:'item','aria-selected':S.custSel===c.id?'true':'false',onclick:()=>{S.custSel=c.id; renderCustList(); renderCustDetail();}},
+  for (const c of rows.slice(0,150)) list.append(el('button',{class:'item','aria-selected':S.custSel===c.id?'true':'false',onclick:()=>{S.custSel=c.id; renderCustList(); renderCustDetail(); scrollTopNarrow();}},
     el('div',{class:'t'},c.nama), el('div',{class:'small muted'}, lastBuy(c)?fmtDate(lastBuy(c)):''),
     el('div',{class:'s'}, [c.pt, c.hp].filter(Boolean).join(' · ') || '–'), el('div',{})));
   const inp = el('input',{class:'search',id:'custQ',type:'search',placeholder:'Cari nama, perusahaan, HP, alamat…',value:S.custQ,oninput:e=>{S.custQ=e.target.value; renderCustList(); const n=$('#custQ'); if (document.activeElement !== n){ n.focus(); n.setSelectionRange(n.value.length,n.value.length); }}});
@@ -1913,20 +1916,36 @@ function renderCustList(){
 }
 function renderCustDetail(){
   const right=$('#custRight'); if(!right) return; const c=S.cust[S.custSel];
+  const grid=$('#custGrid'); if (grid) grid.classList.toggle('cust-sel', !!c);
   if (!c){ right.replaceChildren(el('div',{class:'panel empty',text:'Pilih pelanggan untuk melihat detail dan riwayat belanja.'})); return; }
-  const invs = S.inv.filter(i=>i.cust?.id===c.id);
+  // every quote and invoice of this customer, newest first
+  const invs = S.inv.filter(i=>i.cust?.id===c.id).sort((a,b)=> (docDate(b)||'').localeCompare(docDate(a)||'') || (b.createdAt||'').localeCompare(a.createdAt||''));
   const hp = (c.hp||'').replace(/\D/g,'');
+  const backToList = () => { S.custSel = null; renderCustList(); renderCustDetail(); scrollTopNarrow(); };
   const pane = el('div',{class:'panel stack'},
+    el('div',{class:'only-narrow'}, el('button',{class:'b ghost',type:'button',style:'padding-left:0',onclick:backToList},'← Daftar pelanggan')),
     el('div',{class:'spread'}, el('h2',{},c.nama), el('div',{class:'row'},
       hp ? el('a',{class:'b',href:`https://wa.me/${hp}`,target:'_blank',rel:'noopener',style:'text-decoration:none'},'Chat WhatsApp') : null,
       el('button',{class:'b',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(c,'',()=>renderCustDetail())},'Ubah'),
       el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>{ S.tab='invoice'; S.invSel=null; S.draft={...blankDraft(), cust:{id:c.id,nama:c.nama,pt:c.pt||'',hp:c.hp||'',alamat:c.alamat||''}}; render(); renderTabs(); }},'Buat invoice'))),
     el('dl',{class:'kv'}, el('dt',{},'Perusahaan'), el('dd',{},c.pt||'–'), el('dt',{},'HP'), el('dd',{class:'mono'},c.hp||'–'), el('dt',{},'Alamat'), el('dd',{},c.alamat||'–'), el('dt',{},'Sumber lead'), el('dd',{}, c.sumber ? sumberLabel(c.sumber) + (c.sumberKet ? ` (${c.sumberKet})` : '') : el('span',{class:'muted'},'Belum diisi')), el('dt',{},'Catatan'), el('dd',{},c.catatan||'–')));
   if (c.lama) pane.append(el('div',{class:'notice n-info small'}, `Riwayat sebelum sistem: ${c.lama.order}x beli, ${fmtDate(c.lama.pertama)} – ${fmtDate(c.lama.terakhir)}, total belanja ${rp(c.lama.belanja)}. Paling sering: ${c.lama.kategori}. Segmen: ${c.lama.segmen}.`));
-  pane.append(el('h3',{},'Invoice di sistem'));
-  if (!invs.length) pane.append(el('div',{class:'muted small',text:'Belum ada invoice di sistem untuk pelanggan ini.'}));
-  else { const tb=el('tbody'); for (const i of invs) tb.append(el('tr',{style:'cursor:pointer',onclick:()=>{S.tab='invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id);}}, el('td',{class:'mono'},docNo(i)), el('td',{},fmtDate(docDate(i))), el('td',{}, el('span',{class:'pill p-'+i.status},STATUS[i.status])), el('td',{class:'num'},rp(totals(i).total))));
-    pane.append(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'No'), el('th',{},'Tanggal'), el('th',{},'Status'), el('th',{class:'num'},'Total'))), tb))); }
+  pane.append(el('h3',{},'Penawaran & invoice di sistem'));
+  if (!invs.length) pane.append(el('div',{class:'muted small',text:'Belum ada penawaran atau invoice di sistem untuk pelanggan ini.'}));
+  else {
+    const live = invs.filter(i=>i.status!=='batal'), billed = live.filter(isInvoiced), quotes = live.length - billed.length;
+    const sumTotal = billed.reduce((s,i)=>s+totals(i).total,0), sumSisa = billed.filter(i=>i.status!=='lunas').reduce((s,i)=>s+Math.max(0,totals(i).sisa),0);
+    pane.append(el('div',{class:'small'}, [`${fmt(billed.length)} invoice, total ${rp(sumTotal)}`, sumSisa ? `belum ditandai lunas ${rp(sumSisa)}` : null, quotes ? `${fmt(quotes)} penawaran belum jadi invoice` : null].filter(Boolean).join(' · ')));
+    const itemsOf = i => { const L = (i.items||[]).filter(l => l.nama || l.asli || l.sku); if (!L.length) return 'Belum ada barang';
+      const l = L[0], nama = l.nama || l.asli || S.cat?.[l.sku]?.n || l.sku; return `${fmt(+l.qty||1)}× ${nama}` + (L.length > 1 ? ` +${L.length-1} barang lain` : ''); };
+    // same rows as the invoice list, so it reads well on a phone too
+    const list = el('div',{class:'list'});
+    for (const i of invs) list.append(el('button',{class:'item',type:'button',title:'Buka dokumen ini',style:i.status==='batal'?'opacity:.55':null,onclick:()=>{S.tab='invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id);}},
+      el('div',{class:'t'}, el('span',{class:'mono'}, docNo(i)||'–'), ' · ', fmtDate(docDate(i))),
+      el('div',{class:'num',style:'font-weight:600'}, rp(totals(i).total)),
+      el('div',{class:'s'}, itemsOf(i)),
+      el('div',{}, el('span',{class:'pill p-'+i.status}, STATUS[i.status]||i.status))));
+    pane.append(list, el('div',{class:'small muted'},'Klik untuk membuka dokumennya.')); }
   right.replaceChildren(pane);
 }
 function custDialog(c, preset, done){
