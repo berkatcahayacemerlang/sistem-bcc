@@ -281,7 +281,10 @@ const SUMBER = [['WEBSITE','Website'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA'
   ['MARKETPLACE','Marketplace (lupa yang mana)'],['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGGANAN LAMA','Langganan lama (sudah pernah beli sebelumnya)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
 // no longer offered, kept only so a customer saved with one of these still shows a readable name
 const SUMBER_LAMA = [['TIKTOK','TikTok'],['INSTAGRAM','Instagram']];
-const sumberLabel = k => (SUMBER.find(x => x[0] === k) || SUMBER_LAMA.find(x => x[0] === k) || [k, k])[1];
+// "Masuk lewat": how this one quote/invoice came in. Same codes as the lead source, plus LANGSUNG for people who already have the store's number.
+const LEWAT = [['WEBSITE','Website'],['GOOGLE ADS','Iklan Google'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],['MARKETPLACE','Marketplace (lupa yang mana)'],
+  ['REKOMENDASI CUSTOMER','Rekomendasi customer'],['LANGSUNG','Langsung chat/telepon toko (sudah punya nomor)'],['WALK IN','Datang langsung ke toko'],['LAINNYA','Lainnya'],['TIDAK TAHU','Tidak tahu']];
+const sumberLabel = k => (SUMBER.find(x => x[0] === k) || LEWAT.find(x => x[0] === k) || SUMBER_LAMA.find(x => x[0] === k) || [k, k])[1];
 // "Chat masuk": new chats per day, per store WhatsApp number and source. ULANG = a past buyer asking for a new order.
 const WA_LINES = [['0878','0878 (HP toko)'],['0852','0852']];
 const CHAT_SRC = [['GOOGLE ADS','Iklan Google'],['WEBSITE','Website'],['TOKOPEDIA','Tokopedia'],['SHOPEE','Shopee'],
@@ -298,7 +301,28 @@ function sumberSelect(value, onChange, disabled, id){
     el('option',{value:'', selected:!value}, '— pilih —'), ...SUMBER.map(([k,l]) => el('option',{value:k, selected:value===k}, l)),
     ...SUMBER_LAMA.filter(([k]) => value === k).map(([k,l]) => el('option',{value:k, selected:true}, l)));
 }
-function custSumber(d){ const c = d?.cust?.id ? S.cust[d.cust.id] : null; return c?.sumber || ''; }
+// first source (sumber awal): set once. Regulars from before the system (c.lama) count as "Langganan lama" without anything being saved.
+const custAwal = c => c?.sumber || (c?.lama ? 'LANGGANAN LAMA' : '');
+const awalLabel = c => c?.sumber ? sumberLabel(c.sumber) : c?.lama ? 'Langganan sebelum sistem' : '';
+function custSumber(d){ const c = d?.cust?.id ? S.cust[d.cust.id] : null; return custAwal(c); }
+// what the system knows about a customer: invoices paid in full here plus purchases before the system
+function custInfo(c){
+  if (!c) return null;
+  const mine = S.inv.filter(i => i.cust?.id === c.id && i.status !== 'batal'), paid = mine.filter(i => i.status === 'lunas');
+  const n = paid.length + (+c.lama?.order || 0);
+  const last = [...paid.map(i => i.tglLunas || i.tanggal), c.lama?.terakhir].filter(Boolean).sort().pop() || '';
+  return {n, last, docs:mine.length, ulang:n > 0 || !!c.lama};
+}
+// one line for staff: repeat buyer or new, how often they bought, where they first came from
+function custBadge(c){
+  const x = custInfo(c); if (!x) return null;
+  const bits = x.ulang ? ['Langganan', x.n ? `sudah beli ${fmt(x.n)}x` : null, x.last ? 'terakhir ' + fmtDate(x.last) : null]
+                       : [x.docs ? `Belum pernah lunas · ${fmt(x.docs)} penawaran/invoice` : 'Belum pernah beli'];
+  const aw = awalLabel(c); if (aw && c.sumber) bits.push('pertama dari ' + aw);
+  return el('span',{class:'pill ' + (x.ulang ? 'p-lunas' : 'p-draft'),style:'white-space:normal;width:fit-content'}, bits.filter(Boolean).join(' · '));
+}
+// a new customer's first document comes in through their first source
+function lewatDefault(c){ const x = custInfo(c); return c?.sumber && x && !x.docs && LEWAT.some(l => l[0] === c.sumber) ? c.sumber : ''; }
 const normHp = s => { let h = String(s||'').replace(/\D/g,''); if (h.startsWith('0')) h = '62' + h.slice(1); if (h.startsWith('8')) h = '62' + h; return h; };
 // a search that holds 4+ digits also matches phone numbers written in any form (08…, +62…, with dashes or spaces)
 const hpQuery = q => String(q||'').replace(/\D/g,'').length >= 4 ? normHp(q) : '';
@@ -720,8 +744,9 @@ function customerPicker(d, locked){
     if (d.cust){
       const c = d.cust;
       box.append(el('div',{class:'spread',style:'border:1px solid var(--line);border-radius:6px;padding:8px 10px'},
-        el('div',{class:'stack',style:'gap:0;min-width:0'}, el('strong',{}, c.nama), el('span',{class:'small muted'}, [c.pt, c.hp, c.alamat].filter(Boolean).join(' · ') || 'Belum ada detail')),
-        locked ? null : el('button',{class:'b ghost',type:'button',onclick:()=>{ d.cust=null; delete d.sumber; delete d.sumberKet; draw(); renderActions(); S.redrawSumber && S.redrawSumber(); }},'Ganti')));
+        el('div',{class:'stack',style:'gap:2px;min-width:0'}, el('strong',{}, c.nama), el('span',{class:'small muted'}, [c.pt, c.hp, c.alamat].filter(Boolean).join(' · ') || 'Belum ada detail'),
+          S.cust[c.id] ? custBadge(S.cust[c.id]) : null),
+        locked ? null : el('button',{class:'b ghost',type:'button',onclick:()=>{ d.cust=null; delete d.sumber; delete d.sumberKet; delete d.lewat; draw(); renderActions(); S.redrawSumber && S.redrawSumber(); }},'Ganti')));
       return;
     }
     if (locked){ box.append(el('div',{class:'muted',text:'Belum dipilih'})); return; }
@@ -730,12 +755,19 @@ function customerPicker(d, locked){
     const show = () => {
       const q = norm(inp.value).trim(), hq = hpQuery(inp.value); dl.replaceChildren();
       const all = Object.values(S.cust);
-      const res = q ? all.filter(c => norm(`${c.nama} ${c.pt} ${c.hp}`).includes(q) || (hq && normHp(c.hp).includes(hq))).slice(0,12) : all.sort((a,b)=>(b.lama?.terakhir||b.dibuat||'').localeCompare(a.lama?.terakhir||a.dibuat||'')).slice(0,8);
-      for (const c of res) dl.append(el('button',{type:'button',onmousedown:e=>{e.preventDefault(); pick(c);}}, el('strong',{},c.nama), el('span',{class:'small muted'}, '  ', [c.pt,c.hp].filter(Boolean).join(' · '))));
-      dl.append(el('button',{type:'button',onmousedown:e=>{e.preventDefault(); custDialog(null, inp.value, nc => pick(nc));}}, el('strong',{class:'linkish'},'+ Pelanggan baru'), q ? el('span',{class:'small muted'},` "${inp.value}"`) : null));
+      // a full phone number that is already saved goes to the top, so staff pick that person instead of making a new one
+      const fullHp = hq.length >= 10 ? hq : '', exact = fullHp ? all.filter(c => normHp(c.hp) === fullHp) : [];
+      let res = q ? all.filter(c => norm(`${c.nama} ${c.pt} ${c.hp}`).includes(q) || (hq && normHp(c.hp).includes(hq))) : all.sort((a,b)=>(b.lama?.terakhir||b.dibuat||'').localeCompare(a.lama?.terakhir||a.dibuat||''));
+      res = [...exact, ...res.filter(c => !exact.includes(c))].slice(0, q ? 12 : 8);
+      if (exact.length) dl.append(el('div',{class:'small',style:'padding:6px 10px;font-weight:600;color:var(--ok)'},'Nomor ini sudah terdaftar. Pilih pelanggannya, jangan buat baru.'));
+      for (const c of res) dl.append(el('button',{type:'button',onmousedown:e=>{e.preventDefault(); pick(c);}}, el('strong',{},c.nama), el('span',{class:'small muted'}, '  ', [c.pt,c.hp].filter(Boolean).join(' · ')),
+        q ? el('div',{style:'margin-top:2px'}, custBadge(c)) : null));
+      dl.append(el('button',{type:'button',onmousedown:e=>{e.preventDefault(); custDialog(null, inp.value, nc => pick(nc));}}, el('strong',{class:'linkish'},'+ Pelanggan baru'), q ? el('span',{class:'small muted'},` "${inp.value}"`) : null,
+        fullHp && !exact.length ? el('span',{class:'small muted'},' · nomor ini belum terdaftar') : null));
       dl.hidden=false;
     };
     const pick = c => { d.cust = {id:c.id, nama:c.nama, pt:c.pt||'', hp:c.hp||'', alamat:c.alamat||''};
+      d.lewat = lewatDefault(S.cust[c.id] || c) || undefined; if (!d.lewat) delete d.lewat;
       if (!d.up){ const last = S.inv.find(i => i.cust?.id===c.id && i.up); if (last){ d.up = last.up; const u=$('#f-up'); if (u) u.value = d.up; } }
       draw(); renderActions(); S.redrawSumber && S.redrawSumber(); };
     inp.addEventListener('input', show); inp.addEventListener('focus', show); inp.addEventListener('blur', ()=>setTimeout(()=>dl.hidden=true,150));
@@ -744,22 +776,29 @@ function customerPicker(d, locked){
   draw(); return box;
 }
 
-// lead source of the chosen customer: shown when known, asked (required to save) when not
+// sumber awal of the chosen customer (shown when known, asked once when not; only the owner can change it),
+// and "masuk lewat" for this document (required)
 function sumberBox(d, locked){
-  const box = el('div',{id:'sumberBox'});
+  const box = el('div',{id:'sumberBox',class:'stack',style:'gap:8px'});
   const draw = () => {
     box.replaceChildren();
     if (!d.cust) return;
     const c = S.cust[d.cust.id];
-    if (c?.sumber){
-      box.append(el('div',{class:'small muted row',style:'gap:6px;flex-wrap:wrap'}, 'Sumber lead:', el('b',{style:'color:var(--ink)'}, sumberLabel(c.sumber)), c.sumberKet ? `(${c.sumberKet})` : null,
-        (!locked && S.canWrite) ? el('button',{class:'b ghost',type:'button',style:'padding:0 6px',onclick:()=>custDialog(c,'',()=>draw())},'Ubah') : null));
-      return;
+    if (custAwal(c)){
+      box.append(el('div',{class:'small muted row',style:'gap:6px;flex-wrap:wrap'}, 'Sumber awal:', el('b',{style:'color:var(--ink)'}, awalLabel(c)), c?.sumberKet ? `(${c.sumberKet})` : null,
+        (!locked && S.owner && c) ? el('button',{class:'b ghost',type:'button',style:'padding:0 6px',onclick:()=>custDialog(c,'',()=>draw())},'Ubah') : null));
+    } else {
+      const kids = [el('label',{class:'f'}, 'Pelanggan ini pertama kali tahu BCC dari mana? *', sumberSelect(d.sumber||'', v => { const was = d.sumber; d.sumber = v; if (v !== 'REKOMENDASI CUSTOMER') delete d.sumberKet;
+        if ((!d.lewat || d.lewat === was) && LEWAT.some(l => l[0] === v)) d.lewat = v; draw(); }, locked, 'f-sumber'))];
+      if (d.sumber === 'REKOMENDASI CUSTOMER') kids.push(el('label',{class:'f'},'Direkomendasikan oleh', el('input',{id:'f-sumberket',value:d.sumberKet||'',disabled:locked,placeholder:'nama customer yang merekomendasikan',oninput:e=>{ d.sumberKet = e.target.value; }})));
+      kids.push(el('div',{class:'muted'}, 'Sumber awal diisi sekali per pelanggan dan tidak bisa diubah staf setelah disimpan. Kalau ragu, pilih "Tidak tahu". Pernah beli sebelum 2027? Pilih "Langganan lama".'));
+      box.append(el('div',{class:'notice n-warn small stack',style:'gap:6px'}, ...kids));
     }
-    const kids = [el('label',{class:'f'}, 'Pelanggan ini tahu BCC dari mana? *', sumberSelect(d.sumber||'', v => { d.sumber = v; if (v !== 'REKOMENDASI CUSTOMER') delete d.sumberKet; draw(); }, locked, 'f-sumber'))];
-    if (d.sumber === 'REKOMENDASI CUSTOMER') kids.push(el('label',{class:'f'},'Direkomendasikan oleh', el('input',{id:'f-sumberket',value:d.sumberKet||'',disabled:locked,placeholder:'nama customer yang merekomendasikan',oninput:e=>{ d.sumberKet = e.target.value; }})));
-    kids.push(el('div',{class:'muted'}, 'Wajib diisi sekali per pelanggan: dari mana dia pertama kali kenal BCC. Order berikutnya ikut otomatis. Kalau ragu, pilih "Tidak tahu".'));
-    box.append(el('div',{class:'notice n-warn small stack',style:'gap:6px'}, ...kids));
+    const sel = el('select',{id:'f-lewat',disabled:locked,onchange:e=>{ d.lewat = e.target.value || undefined; if (!d.lewat) delete d.lewat; }},
+      el('option',{value:'',selected:!d.lewat},'— pilih —'), ...LEWAT.map(([k,l]) => el('option',{value:k,selected:d.lewat===k}, l)),
+      ...(d.lewat && !LEWAT.some(l => l[0] === d.lewat) ? [el('option',{value:d.lewat,selected:true}, sumberLabel(d.lewat))] : []));
+    box.append(el('label',{class:'f'}, 'Kali ini masuk lewat mana? *', sel,
+      el('span',{class:'small muted'}, custInfo(c)?.ulang ? 'Pelanggan ini langganan, jadi di laporan masuk Langganan (order lagi), bukan lead baru.' : 'Pilih sesuai chat kali ini (lihat Patokan sumber di SOP).')));
   };
   S.redrawSumber = draw; draw(); return box;
 }
@@ -912,6 +951,12 @@ async function saveInvoice(target){
   if (!custSumber(d) && !d.sumber){
     toast('Pilih dulu: pelanggan ini tahu BCC dari mana?');
     const s = $('#f-sumber'); if (s){ s.focus(); s.scrollIntoView({block:'center', behavior:'smooth'}); }
+    return;
+  }
+  const ls = $('#f-lewat');
+  if (!d.lewat && ls && !ls.disabled){
+    toast('Pilih dulu: kali ini masuk lewat mana?');
+    ls.focus(); ls.scrollIntoView({block:'center', behavior:'smooth'});
     return;
   }
   if (target==='final'){
@@ -1928,7 +1973,8 @@ function renderCustDetail(){
       hp ? el('a',{class:'b',href:`https://wa.me/${hp}`,target:'_blank',rel:'noopener',style:'text-decoration:none'},'Chat WhatsApp') : null,
       el('button',{class:'b',type:'button',disabled:!S.canWrite,onclick:()=>custDialog(c,'',()=>renderCustDetail())},'Ubah'),
       el('button',{class:'b primary',type:'button',disabled:!S.canWrite,onclick:()=>{ S.tab='invoice'; S.invSel=null; S.draft={...blankDraft(), cust:{id:c.id,nama:c.nama,pt:c.pt||'',hp:c.hp||'',alamat:c.alamat||''}}; render(); renderTabs(); }},'Buat invoice'))),
-    el('dl',{class:'kv'}, el('dt',{},'Perusahaan'), el('dd',{},c.pt||'–'), el('dt',{},'HP'), el('dd',{class:'mono'},c.hp||'–'), el('dt',{},'Alamat'), el('dd',{},c.alamat||'–'), el('dt',{},'Sumber lead'), el('dd',{}, c.sumber ? sumberLabel(c.sumber) + (c.sumberKet ? ` (${c.sumberKet})` : '') : el('span',{class:'muted'},'Belum diisi')), el('dt',{},'Catatan'), el('dd',{},c.catatan||'–')));
+    el('dl',{class:'kv'}, el('dt',{},'Perusahaan'), el('dd',{},c.pt||'–'), el('dt',{},'HP'), el('dd',{class:'mono'},c.hp||'–'), el('dt',{},'Alamat'), el('dd',{},c.alamat||'–'), el('dt',{},'Sumber awal'), el('dd',{}, custAwal(c) ? awalLabel(c) + (c.sumberKet ? ` (${c.sumberKet})` : '') : el('span',{class:'muted'},'Belum diisi')), el('dt',{},'Catatan'), el('dd',{},c.catatan||'–')),
+    custBadge(c));
   if (c.lama) pane.append(el('div',{class:'notice n-info small'}, `Riwayat sebelum sistem: ${c.lama.order}x beli, ${fmtDate(c.lama.pertama)} – ${fmtDate(c.lama.terakhir)}, total belanja ${rp(c.lama.belanja)}. Paling sering: ${c.lama.kategori}. Segmen: ${c.lama.segmen}.`));
   pane.append(el('h3',{},'Penawaran & invoice di sistem'));
   if (!invs.length) pane.append(el('div',{class:'muted small',text:'Belum ada penawaran atau invoice di sistem untuk pelanggan ini.'}));
@@ -1954,7 +2000,10 @@ function custDialog(c, preset, done){
   let sumber = c?.sumber || '';
   const ketF = el('label',{class:'f'},'Direkomendasikan oleh', el('input',{id:'c-sumberket',value:c?.sumberKet||'',placeholder:'nama customer yang merekomendasikan'}));
   const syncKet = () => { ketF.hidden = sumber !== 'REKOMENDASI CUSTOMER'; };
-  const sumberF = sumberSelect(sumber, v => { sumber = v; syncKet(); }, false, 'c-sumber'); syncKet();
+  // once a customer has a first source, only the owner can change it
+  const awalLocked = !!c?.sumber && !S.owner;
+  const sumberF = sumberSelect(sumber, v => { sumber = v; syncKet(); }, awalLocked, 'c-sumber'); syncKet();
+  if (awalLocked) ketF.querySelector('input').disabled = true;
   const noHp = el('input',{type:'checkbox',id:'c-nohp',checked:!!c?.tanpaHp && !c?.hp});
   const msg = el('div',{class:'small',style:'color:var(--bad)'});
   dlg.replaceChildren(el('form',{class:'stack',onsubmit:async e=>{ e.preventDefault();
@@ -1962,7 +2011,9 @@ function custDialog(c, preset, done){
       const hp = normHp(f.hp.value);
       if (!hp && !noHp.checked){ msg.textContent='Nomor HP wajib diisi. Kalau pembeli datang langsung dan tidak mau memberi nomor, centang "Datang langsung, tanpa nomor".'; f.hp.focus(); return; }
       if (hp && (hp.length < 10 || hp.length > 15)){ msg.textContent='Nomor HP sepertinya belum lengkap. Periksa lagi.'; f.hp.focus(); return; }
-      if (hp && Object.values(S.cust).some(x=>x.hp===hp && x.id!==c?.id)){ msg.textContent='Nomor HP ini sudah terdaftar. Cari pelanggan itu di daftar.'; return; }
+      const dup = hp ? Object.values(S.cust).find(x => normHp(x.hp) === hp && x.id !== c?.id) : null;
+      if (dup){ msg.replaceChildren(`Nomor HP ini sudah terdaftar atas nama ${dup.nama}. `,
+          isNew && done ? el('button',{class:'b',type:'button',onclick:()=>{ dlg.close(); done(dup); }},'Pakai pelanggan ini') : 'Cari pelanggan itu di daftar.'); return; }
       if (isNew && hp && !sumber){ msg.textContent='Pilih pelanggan ini tahu BCC dari mana. Kalau tidak tahu, pilih "Tidak tahu".'; return; }
       // a walk-in buyer without a number counts as "came to the shop" unless a source was picked
       if (!hp && !sumber) sumber = 'WALK IN';
@@ -1971,7 +2022,8 @@ function custDialog(c, preset, done){
       const data = {nama, pt:f.pt.value.trim(), hp, alamat:f.alamat.value.trim(), catatan:f.catatan.value.trim()};
       if (isNew) data.dibuat = todayISO();
       if (!hp) data.tanpaHp = true; else if (c?.tanpaHp) data.tanpaHp = null;
-      if (sumber){ data.sumber = sumber; data.sumberKet = sumber === 'REKOMENDASI CUSTOMER' ? ketF.querySelector('input').value.trim() : (c?.sumberKet ? null : undefined); if (sumber !== c?.sumber) data.sumberTgl = todayISO(); }
+      if (awalLocked){ /* staff: first source stays as saved */ }
+      else if (sumber){ data.sumber = sumber; data.sumberKet = sumber === 'REKOMENDASI CUSTOMER' ? ketF.querySelector('input').value.trim() : (c?.sumberKet ? null : undefined); if (sumber !== c?.sumber) data.sumberTgl = todayISO(); }
       else if (c?.sumber){ data.sumber = null; data.sumberKet = null; }
       try{
         const ref=S.db.doc('customers/b'+b);
@@ -1984,7 +2036,7 @@ function custDialog(c, preset, done){
     el('label',{class:'f'},'Nama *',f.nama), el('div',{class:'fields'}, el('label',{class:'f'},'Perusahaan / instansi',f.pt), el('label',{class:'f'},'Nomor HP / WA *',f.hp)),
     el('label',{class:'small',style:'display:flex;gap:6px;align-items:center'}, noHp, 'Datang langsung, tanpa nomor (pembeli tidak mau memberi nomor)'),
     el('label',{class:'f'},'Alamat kirim',f.alamat),
-    el('div',{class:'fields'}, el('label',{class:'f'}, isNew ? 'Tahu BCC dari mana? *' : 'Tahu BCC dari mana? (sumber lead)', sumberF), ketF),
+    el('div',{class:'fields'}, el('label',{class:'f'}, isNew ? 'Pertama kali tahu BCC dari mana? *' : awalLocked ? 'Sumber awal (hanya pemilik yang bisa mengubah)' : 'Sumber awal (pertama kali tahu BCC dari mana)', sumberF), ketF),
     el('label',{class:'f'},'Catatan (mis. kontraktor, minta faktur, termin)',f.catatan), msg,
     el('div',{class:'row',style:'justify-content:flex-end'}, el('button',{class:'b',type:'button',onclick:()=>dlg.close()},'Batal'), el('button',{class:'b primary',type:'submit'},'Simpan'))));
   dlg.showModal(); f.nama.focus();
@@ -2037,7 +2089,9 @@ function viewSop(app){
       ul('Daftarkan pelanggan hanya saat dia minta penawaran. Orang yang baru tanya-tanya cukup dihitung di Chat masuk.',
          'Nomor HP wajib, format apa pun boleh (08…, +62…, pakai strip atau spasi). Pembeli yang datang langsung dan tidak mau memberi nomor: centang "Datang langsung, tanpa nomor".',
          ['Muncul "Nomor HP ini sudah terdaftar"? Orangnya sudah ada. ', b('Cari nama atau nomornya, jangan buat baru.')],
-         'Isi "Tahu BCC dari mana?" satu kali saja. Order berikutnya ikut otomatis.',
+         ['Ketik nomor HP di kotak Pelanggan. Kalau sudah terdaftar, muncul di paling atas dengan keterangan ', b('Langganan · sudah beli …x'), ' atau ', b('Pelanggan baru'), '.'],
+         'Isi "Pertama kali tahu BCC dari mana?" (sumber awal) satu kali saja. Setelah disimpan, hanya pemilik yang bisa mengubahnya.',
+         ['Setiap penawaran: isi ', b('Kali ini masuk lewat mana?'), ' sesuai chat kali ini. Pelanggan baru otomatis terisi dari sumber awalnya. Langganan yang chat langsung ke nomor toko: pilih "Langsung chat/telepon toko".'],
          ['Pelanggan yang pernah beli tapi belum ada di sistem (misalnya pelanggan 2026 setelah data baru): pilih ', b('Langganan lama'), '.'])),
     panel('6. Patokan sumber',
       table(['Tanda di chat','Sumber'], [
@@ -2167,9 +2221,10 @@ function viewSumber(app){
   // a customer counts as "Langganan (order lagi)" once they have paid an earlier invoice in full; regulars from before the system always
   const firstPaid = {};
   for (const i of S.inv){ if (i.status !== 'lunas' || !i.cust?.id) continue; const t = i.tglLunas || i.tanggal || ''; if (t && (!firstPaid[i.cust.id] || t < firstPaid[i.cust.id])) firstPaid[i.cust.id] = t; }
+  // repeat buyers go to "Langganan (order lagi)"; a new customer counts under how this document came in (masuk lewat), else their first source
   const keyAt = (i, t) => { const c = S.cust[i.cust?.id], src = c?.sumber || i.sumber || '';
     if (c?.lama || src === 'LANGGANAN LAMA' || (firstPaid[i.cust?.id] && firstPaid[i.cust.id] < t)) return 'ULANG';
-    return src || '-'; };
+    return i.lewat || src || '-'; };
   const finalT = i => ['final','dp','lunas'].includes(i.status) ? (i.tglFinal || i.tanggal || '') : '';
   const paidT = i => i.status === 'lunas' ? (i.tglLunas || i.tanggal || '') : '';
   // penawaran by document date, invoice by the day it was finalized, deal by the day it was paid in full; each counts people, not documents
@@ -2189,7 +2244,8 @@ function viewSumber(app){
     return {R, T};
   };
   const {R, T} = stats(P);
-  const ORDER = [...CHAT_SRC.map(x => x[0]).filter(k => k !== 'ULANG'), ...SUMBER.map(x => x[0]).filter(k => k !== 'LANGGANAN LAMA' && !CHAT_SRC.some(c => c[0] === k)), 'ULANG', '-'];
+  const ORDER = [...CHAT_SRC.map(x => x[0]).filter(k => k !== 'ULANG'), ...SUMBER.map(x => x[0]).filter(k => k !== 'LANGGANAN LAMA' && !CHAT_SRC.some(c => c[0] === k)),
+    ...LEWAT.map(x => x[0]).filter(k => !SUMBER.some(s => s[0] === k) && !CHAT_SRC.some(c => c[0] === k)), 'ULANG', '-'];
   const keys = [...ORDER.filter(k => R[k]), ...Object.keys(R).filter(k => !ORDER.includes(k))];
   const pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '–';
   const lines = WA_LINES.map(([ln]) => ln);
@@ -2228,7 +2284,7 @@ function viewSumber(app){
   const db_ = el('tbody');
   for (const i of deals.slice(0,100)){ const lama = dayDiff(finalT(i) || i.tanggal, paidT(i));
     db_.append(el('tr',{class:'pick',title:'Buka invoice',onclick:() => { S.tab = 'invoice'; openInvoice(i.id); render(); renderTabs(); openInvoice(i.id); }},
-      el('td',{class:'mono small'}, docNo(i)), el('td',{}, i.cust?.nama || '–'), el('td',{}, repLabel(keyAt(i, paidT(i)))),
+      el('td',{class:'mono small'}, docNo(i)), el('td',{}, i.cust?.nama || '–'), el('td',{}, repLabel(keyAt(i, paidT(i))), i.lewat && keyAt(i, paidT(i)) === 'ULANG' ? el('div',{class:'small muted'}, 'lewat ' + sumberLabel(i.lewat)) : null),
       el('td',{class:'small'}, fmtDate(i.tanggal)), el('td',{class:'small'}, finalT(i) ? fmtDate(finalT(i)) : '–'), el('td',{class:'small'}, fmtDate(paidT(i))),
       el('td',{class:'num'}, lama == null ? '–' : lama + ' hari'), el('td',{class:'num'}, fmt(totals(i).total)))); }
   const dealPanel = el('div',{class:'panel stack'}, el('h3',{}, `Deal · ${pLabel} (${fmt(deals.length)} invoice lunas)`),
@@ -2236,13 +2292,13 @@ function viewSumber(app){
       : el('div',{class:'empty',text:'Belum ada invoice lunas di periode ini.'}),
     deals.length > 100 ? el('div',{class:'small muted'},'Tampil 100 terbaru.') : null);
 
-  const allC = Object.values(S.cust), withS = allC.filter(c => c.sumber).length;
+  const allC = Object.values(S.cust), withS = allC.filter(c => custAwal(c)).length;
   const report = el('div',{class:'panel stack'},
     el('div',{class:'spread',style:'gap:8px;flex-wrap:wrap'}, el('h3',{},'Sumber lead · ' + pLabel), el('div',{class:'row',style:'gap:8px;flex-wrap:wrap'}, sel, dateInp)),
     table,
-    el('div',{class:'small muted'}, 'Chat = orang baru yang chat, diisi admin di tab Chat masuk. Penawaran, Invoice, dan Deal dihitung per orang: penawaran menurut tanggal dokumen, invoice menurut tanggal difinalkan, deal menurut tanggal lunas. Invoice lama yang baru dibayar tetap terhitung sebagai deal di hari pelunasannya. Langganan (order lagi) = pelanggan yang sudah pernah lunas sebelumnya, atau langganan sejak sebelum sistem. Penjualan langsung di Tokopedia/Shopee tidak termasuk.' + (S.inv.length >= 1000 ? ' Hanya 1.000 dokumen terbaru yang dimuat.' : '')),
+    el('div',{class:'small muted'}, 'Chat = orang baru yang chat, diisi admin di tab Chat masuk. Penawaran, Invoice, dan Deal dihitung per orang: penawaran menurut tanggal dokumen, invoice menurut tanggal difinalkan, deal menurut tanggal lunas. Invoice lama yang baru dibayar tetap terhitung sebagai deal di hari pelunasannya. Langganan (order lagi) = pelanggan yang sudah pernah lunas sebelumnya, atau langganan sejak sebelum sistem. Pelanggan baru dihitung menurut isian "Kali ini masuk lewat mana?" di penawarannya. Penjualan langsung di Tokopedia/Shopee tidak termasuk.' + (S.inv.length >= 1000 ? ' Hanya 1.000 dokumen terbaru yang dimuat.' : '')),
     el('div',{class:'notice n-warn small'}, 'Deal hanya terhitung kalau invoicenya ditandai Lunas di sini, termasuk invoice lama yang baru dibayar. Setiap kali mencatat penjualan di Excel, tandai juga Lunas di sistem.'),
-    el('div',{class:'small'}, `${fmt(withS)} dari ${fmt(allC.length)} pelanggan di sistem sudah punya sumber lead.`));
+    el('div',{class:'small'}, `${fmt(withS)} dari ${fmt(allC.length)} pelanggan di sistem sudah punya sumber awal (termasuk langganan sebelum sistem).`));
 
   // customer list: people with a quote, invoice or payment in the period; pick a source, search, fix data with Ubah
   const PC = new Map();
@@ -2285,7 +2341,7 @@ function viewSumber(app){
           p.c ? el('button',{class:'b',type:'button',onclick:() => custDialog(p.c,'',() => viewSumber(app))}, src ? 'Ubah' : 'Isi sumber') : null, ' ',
           p.c ? el('button',{class:'b ghost',type:'button',title:'Buka di tab Pelanggan',onclick:() => { S.tab = 'pelanggan'; S.custSel = p.id; S.custQ = ''; render(); renderTabs(); }},'Lihat') : null)));
     }
-    listBox.replaceChildren(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Pelanggan'), el('th',{},'HP'), el('th',{},'Sumber lead'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Deal (lunas)'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{}))), body)));
+    listBox.replaceChildren(el('div',{class:'tablewrap'}, el('table',{}, el('thead',{}, el('tr',{}, el('th',{},'Pelanggan'), el('th',{},'HP'), el('th',{},'Sumber awal'), el('th',{class:'num'},'Penawaran'), el('th',{class:'num'},'Deal (lunas)'), el('th',{class:'num'},'Omzet deal (Rp)'), el('th',{}))), body)));
     if (rows.length > 200) listBox.append(el('div',{class:'small muted'},'Tampil 200 teratas. Persempit pencarian.'));
   };
   const listPanel = el('div',{class:'panel stack',id:'sumList'},
